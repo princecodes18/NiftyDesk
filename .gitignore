@@ -1,0 +1,24 @@
+.venv/
+.cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+# The packaged web client makes a fresh checkout runnable without Node.
+!/frontend/dist/
+.env*
+data/
+*.sqlite*
+*.parquet
+artifacts/
+*.log
+*.pem
+*.key
+*.csv
+!/examples/minute-format.csv
+*.zip
+*.zip.part
+.DS_Store
+Thumbs.db

@@ -1,0 +1,283 @@
+"""Loopback-only HTTP interface for the bundled dashboard."""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import io
+import os
+import uuid
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field
+
+from .dhan import DataError, Dhan
+from .domain import Settings, Strict
+from .market import CSV_COLUMNS
+from .runtime import PROJECT, Runtime
+
+
+class ResearchRequest(Strict):
+    source: Literal["demo", "market"]
+    start: date
+    end: date
+    settings: Settings
+
+
+class Select(Strict):
+    id: str
+
+
+class Replay(Strict):
+    date_iso: date | None = None
+    speed: Literal[1, 5, 15, 30] = 5
+    use_report: bool = True
+
+
+class Command(Strict):
+    action: Literal[
+        "pause", "resume", "step", "speed", "pause_entries", "enable", "flatten", "disconnect"
+    ]
+    speed: Literal[1, 5, 15, 30] = 5
+
+
+class SyncRequest(Strict):
+    start: date
+    end: date
+    products: set[Literal["Futures", "Options"]] = Field(min_length=1)
+    depth: int = Field(default=3, ge=1, le=10)
+    resume: bool = True
+
+
+def csv_download(rows, name):
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerows(rows)
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+def create_app(root: Path | None = None):
+    @asynccontextmanager
+    async def lifespan(app):
+        rt = Runtime(root or Path(os.getenv("NIFTYDESK_HOME", PROJECT / "data")))
+        app.state.runtime = rt
+        rt.start()
+        try:
+            yield
+        finally:
+            rt.stop()
+
+    app = FastAPI(title="NiftyDesk", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+    @app.middleware("http")
+    async def protect(request, call_next):
+        origin = request.headers.get("origin")
+        allowed = {"localhost", "127.0.0.1", "::1"}
+        if request.url.hostname not in allowed:
+            return JSONResponse({"detail": "This dashboard is local only."}, 403)
+        if request.method not in ("GET", "HEAD") and (
+            request.headers.get("X-NiftyDesk") != "1"
+            or (origin and urlsplit(origin).netloc != request.headers.get("host"))
+        ):
+            return JSONResponse({"detail": "Use the local dashboard to submit this request."}, 403)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        )
+        return response
+
+    @app.exception_handler(ValueError)
+    @app.exception_handler(DataError)
+    def bad_request(request, exc):
+        return JSONResponse({"detail": str(exc)[:300]}, 400)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(request, exc):
+        err = exc.errors()[0]
+        return JSONResponse({"detail": f"{err['loc'][-1]} — {err['msg']}"}, 422)
+
+    @app.get("/api/state")
+    def state():
+        return app.state.runtime.state()
+
+    @app.get("/api/report")
+    def report(request: Request):
+        rt = app.state.runtime
+        key = rt.current
+        zipped = (rt.folder(key) / "report.json.gz").read_bytes()
+        headers = {"X-Run": key, "Vary": "Accept-Encoding"}
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+            payload = zipped
+        else:
+            payload = gzip.decompress(zipped)
+        return Response(payload, media_type="application/json", headers=headers)
+
+    @app.get("/api/runs")
+    def runs():
+        return app.state.runtime.list_runs()
+
+    @app.post("/api/select")
+    def select(params: Select):
+        rt = app.state.runtime
+        rt.select(params.id)
+        return rt.state()
+
+    @app.get("/api/market")
+    def market():
+        return app.state.runtime.market.overview()
+
+    @app.get("/api/paper-history")
+    def history():
+        return app.state.runtime.paper_history()
+
+    @app.get("/api/template.csv")
+    def template():
+        return csv_download([CSV_COLUMNS], "nifty-minute-template.csv")
+
+    @app.get("/api/trades.csv")
+    def journal(
+        scope: Literal["model", "ATM", "ITM", "OTM", "paper"] = "model",
+        book: Literal["Futures", "Options", "all"] = "all",
+    ):
+        rt = app.state.runtime
+        report = rt.report
+        if scope == "paper":
+            trades = [t for item in rt.paper_history() for t in item["trades"]]
+        elif scope == "model":
+            trades = [t for acc in report["accounts"].values() for t in acc["trades"]]
+        else:
+            trades = report["shadows"][scope]["trades"]
+        fields = [
+            "date",
+            "entry_time",
+            "exit_time",
+            "book",
+            "symbol",
+            "side",
+            "expiry_day",
+            "series",
+            "bucket",
+            "qty",
+            "entry",
+            "stop",
+            "exit",
+            "predicted",
+            "gross",
+            "fees",
+            "slippage",
+            "net",
+            "reason",
+            "signal",
+            "brokerage",
+            "exchange_ipft",
+            "sebi",
+            "gst",
+            "stt",
+            "stamp",
+        ]
+        rows = [fields]
+        for t in sorted(trades, key=lambda x: (x["date"], x["entry_time"])):
+            if book in ("all", t["book"]):
+                row = {**t, **t["charges"]}
+                rows.append([row.get(k) for k in fields])
+        return csv_download(rows, "nifty-trades.csv")
+
+    @app.post("/api/settings")
+    def settings(params: Settings):
+        rt = app.state.runtime
+        rt.configure(params)
+        return rt.state()
+
+    @app.post("/api/research")
+    def research(params: ResearchRequest):
+        return app.state.runtime.research(
+            params.source, params.start.isoformat(), params.end.isoformat(), params.settings
+        )
+
+    @app.post("/api/check")
+    def check():
+        with Dhan() as client:
+            client.profile()
+        return {"message": "Token accepted. A historical data sync will verify your Data API plan."}
+
+    @app.post("/api/sync")
+    def sync(params: SyncRequest):
+        return app.state.runtime.sync_job(params.model_dump(mode="json"))
+
+    @app.post("/api/import")
+    def import_csv(file: UploadFile):
+        rt = app.state.runtime
+        if not file.filename or not file.filename.lower().endswith(".csv"):
+            raise ValueError("Choose a .csv file.")
+        path = rt.root / f"upload-{uuid.uuid4().hex}.csv"
+        try:
+            with path.open("xb") as writer:
+                while block := file.file.read(1024 * 1024):
+                    if writer.tell() + len(block) > 1024**3:
+                        raise ValueError("Split the CSV into files smaller than 1 GiB each.")
+                    writer.write(block)
+            return rt.csv_job(path)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        finally:
+            file.file.close()
+
+    @app.post("/api/cancel")
+    def cancel():
+        app.state.runtime.cancel.set()
+        return {"ok": True}
+
+    @app.post("/api/replay")
+    def replay(params: Replay):
+        rt = app.state.runtime
+        rt.start_replay(
+            params.date_iso.isoformat() if params.date_iso else None, params.speed, params.use_report
+        )
+        return rt.state()
+
+    @app.post("/api/control")
+    def control(params: Command):
+        rt = app.state.runtime
+        rt.control(params.action, params.speed)
+        return rt.state()
+
+    @app.post("/api/stream")
+    def stream():
+        rt = app.state.runtime
+        rt.start_stream()
+        return rt.state()
+
+    dist = PROJECT / "frontend" / "dist"
+    app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
+
+    @app.get("/")
+    def dashboard():
+        if not (dist / "index.html").exists():
+            return Response(
+                "Run npm ci and npm run build in frontend/ before starting the dashboard.", 503
+            )
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+app = create_app()

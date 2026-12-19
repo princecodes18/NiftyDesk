@@ -1,0 +1,8 @@
+* text=auto
+*.sh text eol=lf
+*.bat text eol=crlf
+*.gz binary
+*.npz binary
+*.woff2 binary
+*.png binary
+frontend/dist/** linguist-generated=true

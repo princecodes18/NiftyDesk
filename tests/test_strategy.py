@@ -1,0 +1,224 @@
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from niftydesk.backtest import Ledger, build_day, metrics, splits
+from niftydesk.demo import END, START, dates, synthetic_day
+from niftydesk.domain import C, Contract, Day, Settings, blank, clock
+from niftydesk.execution import charges, close_order, fill_price, size_order
+from niftydesk.strategy import FEATURES, candidates, setup_at, universe
+
+
+def toy_day():
+    day = Day("2026-04-02")
+    # Build a single upward breakout, with an entry at minute 16.
+    day.index[:] = [24000, 24002, 23998, 24000, 0, 0]
+    day.index[14, C] = 24001
+    day.index[15] = [24001, 24004, 24000, 24003, 0, 0]
+    day.index[16:] = [24003, 24004, 24001, 24003, 0, 0]
+    tape = blank()
+    tape[:] = [100, 101, 99, 100, 1000, 2300]
+    day.add(Contract("CE", "2026-04-07", 24000, 65, 0.05, "W", "878"), tape)
+    return day
+
+
+def test_signal_uses_only_completed_bars_and_actual_next_open():
+    cfg = Settings()
+    d = toy_day()
+    assert setup_at(d, 15, cfg) is None
+    signal = setup_at(d, 16, cfg)
+    assert signal and signal.direction == 1 and signal.spot == 24003
+    (item,) = candidates(d, signal, d.listed(cfg), cfg)
+    assert len(item.features) == len(FEATURES)
+    d.index[16:, :4] *= 1.1
+    d.bars[item.contract.key][16:, :4] *= 2
+    future_signal = setup_at(d, 16, cfg)
+    assert signal == future_signal
+    assert candidates(d, future_signal, d.listed(cfg), cfg) == [item]
+    events, _ = build_day(d, cfg)
+    assert events[0][1][0].raw == 200
+    d.index[13] = np.nan
+    assert setup_at(d, 16, cfg) is None
+
+
+def test_loss_budget_whole_lots_margin_and_stop_fill():
+    cfg = Settings(max_lots=3)
+    c = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M")
+
+    def buy(cash, today):
+        return size_order(c, "2026-04-02", 30, 1, "", 25000, cfg, cash=cash, today=today)
+
+    order, _ = buy(500000, 0)
+    assert order.qty == 65 and order.entry == 25000.1
+    assert 0 < order.risk <= 5000
+    assert close_order(order, 41, order.stop, "Stop loss", cfg)["net"] == -order.risk
+    assert buy(50000, 0)[1] == "Insufficient margin"
+    assert buy(500000, -9500)[0] is None
+    assert buy(500000, -10000)[1] == "Daily loss limit"
+    assert buy(500000, 5000)[0].qty == 65
+    assert (
+        size_order(
+            Contract("CE", "2026-04-07", 24000, 65, 0.05, "W"),
+            "2026-04-02",
+            15,
+            1,
+            "ATM",
+            100,
+            cfg,
+            cash=3000,
+            today=0,
+        )[1]
+        == "Insufficient premium"
+    )
+
+
+def test_short_futures_and_long_put():
+    cfg = Settings()
+    fut = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M")
+    put = Contract("PE", "2026-04-07", 24000, 65, 0.05, "W")
+    a, _ = size_order(fut, "2026-04-02", 15, -1, "", 24500, cfg, cash=500000, today=0)
+    b, _ = size_order(put, "2026-04-02", 15, -1, "ATM", 100, cfg, cash=500000, today=0)
+    assert a.side == -1 and b.side == 1 and a.stop > a.entry and b.stop < b.entry
+    assert close_order(a, 25, 24400, "Session close", cfg)["net"] > 0
+    assert close_order(b, 25, 125, "Session close", cfg)["net"] > 0
+    with pytest.raises(ValueError, match="directional"):
+        size_order(put, "2026-04-02", 15, 1, "ATM", 100, cfg, cash=500000, today=0)
+
+
+def test_fee_schedule_and_adverse_ticks():
+    assert charges("2024-09-30", "FUT", 1000000, 1000000, 20)["stt"] == 125
+    assert charges("2024-10-01", "FUT", 1000000, 1000000, 20)["stt"] == 200
+    assert charges("2026-03-31", "CE", 10000, 10000, 20)["stt"] == 10
+    assert charges("2026-04-01", "PE", 10000, 10000, 20)["stt"] == 15
+    assert charges("2026-04-01", "FUT", 1000000, 1000000, 20) == {
+        "stt": 500,
+        "stamp": 20,
+        "exchange_ipft": 36.60,
+        "sebi": 2,
+        "gst": 14.15,
+        "brokerage": 40,
+    }
+    assert fill_price(100.021, 1, 0.05, 1) == 100.1
+    assert fill_price(100.021, -1, 0.05, 1) == 99.95
+    assert fill_price(0.05, -1, 0.05, 3) == 0.05
+    with pytest.raises(ValueError):
+        fill_price(float("nan"), -1, 0.1)
+
+
+def test_strikes_respect_call_put_direction_expiry_and_lot_changes():
+    d = Day("2025-12-22")
+    for expiry, lot in (("2025-12-30", 75), ("2026-01-27", 65)):
+        d.add(Contract("FUT", expiry, 0, lot, 0.1, "M"))
+    for kind in ["CE", "PE"]:
+        for strike in [24000, 24050, 24100]:
+            d.add(Contract(kind, "2025-12-23", strike, 75, 0.05, "W"))
+    listed = d.listed(Settings())
+    assert listed[0].expiry == "2025-12-30" and listed[0].lot == 75
+    assert [(c.strike, b) for c, b in universe(listed, 24053, 1)][1:] == [
+        (24050, "ATM"),
+        (24000, "ITM"),
+        (24100, "OTM"),
+    ]
+    assert [(c.strike, b) for c, b in universe(listed, 24053, -1)][1:] == [
+        (24050, "ATM"),
+        (24100, "ITM"),
+        (24000, "OTM"),
+    ]
+    day = synthetic_day("2026-11-24")
+    assert day.listed(Settings())[0].expiry == day.date
+    assert day.listed(Settings(include_expiry=False))[0] is None
+    assert not day.listed(Settings(include_expiry=False))[1]
+
+
+def test_cutoff_and_earlier_scheduled_exit():
+    cfg = Settings()
+    day = toy_day()
+    assert clock(day.cutoff(cfg)) == "15:20"
+    day.close = 100
+    assert day.cutoff(cfg) == 95
+    events, _ = build_day(day, cfg)
+    assert events[0][1][0].exit.minute == 95
+    assert events[0][1][0].exit.reason == "Session close"
+    day.index[29, C] = 23999
+    assert build_day(day, cfg)[0][0][1][0].exit.minute == 30
+    with pytest.raises(ValidationError):
+        Settings(cutoff="15:30")
+    with pytest.raises(ValidationError):
+        Settings(per_trade=10001, daily_loss=10000)
+
+
+def test_gap_stop_and_missing_exit_block():
+    d = toy_day()
+    cfg = Settings()
+    bars = d.bars["2026-04-07/CE/24000"]
+    bars[21, :4] = [35, 38, 33, 36]
+    events, _ = build_day(d, cfg)
+    sample = events[0][1][0]
+    assert sample.exit.reason == "Gap stop"
+    assert sample.exit.price == 35
+    bars[20] = np.nan
+    events, _ = build_day(d, cfg)
+    sample = events[0][1][0]
+    assert sample.target is None
+    sample.score = 10
+    ledger = Ledger("Options", cfg)
+    ledger.session(d.date, events, False)
+    assert ledger.unresolved and not ledger.trades
+    assert ledger.curve[0]["incomplete"]
+
+
+def test_no_rank_by_future_fill_availability():
+    d = toy_day()
+    c = Contract("CE", "2026-04-07", 24050, 65, 0.05, "W")
+    d.add(c, d.bars["2026-04-07/CE/24000"].copy())
+    d.bars[c.key][16] = np.nan
+    events, _ = build_day(d, Settings())
+    for case in events[0][1]:
+        case.score = 5 if case.item.bucket == "ATM" else 100
+    ledger = Ledger("Options", Settings())
+    ledger.session(d.date, events, False)
+    assert not ledger.trades and ledger.rejected["No executable next open"] == 1
+
+
+def test_frozen_holdout_and_metrics():
+    groups, full = splits(list(dates()), START, END)
+    assert full and len(groups) == 10 and groups[-1][2] is True
+    assert all(max(train) < min(test) for train, test, _ in groups)
+    assert groups[-1][1][0] == "2026-09-01"
+    short = list(dates())[:15]
+    assert not splits(short, short[0], short[-1])[1]
+    with pytest.raises(ValueError):
+        splits(short[:4], short[0], short[3])
+    trades = [{"net": n, "gross": n + 10, "fees": 10, "slippage": 1} for n in (100, -50, -60, 50)]
+    s = metrics(trades, [{"net": 20}, {"net": 20}], 1000)
+    assert s["net"] == 40 and s["gross"] == 80 and s["win_pct"] == 50 and s["drawdown"] == 10
+    assert s["profit_factor"] == 1.36 and s["expectancy"] == 10
+    assert metrics([], [], 1000)["win_pct"] is None
+
+
+def test_dates_straddling_twenty_four_calendar_months_can_still_be_too_short():
+    periods = list(dates("2024-12-26", "2026-11-05"))
+    assert not splits(periods, periods[0], periods[-1])[1]
+    all_dates = list(dates())
+    # Entire month missing inside the same outer dates.
+    sparse = [d for d in all_dates if not d.startswith("2025-09")]
+    assert not splits(sparse, sparse[0], sparse[-1])[1]
+    # A true mid-month to mid-month two year sample.
+    from datetime import date, timedelta
+
+    trading = [(date(2024, 11, 14) + timedelta(i)) for i in range(730)]
+    trading = [d.isoformat() for d in trading if d.weekday() < 5]
+    windows, full = splits(trading, trading[0], trading[-1])
+    assert full and len(windows) == 10
+    assert windows[0][1][0] == "2025-11-14"
+    assert windows[-1][1][0] == "2026-08-14"
+    assert len({d for _, test, _ in windows for d in test}) == sum(len(t) for _, t, _ in windows)
+
+
+def test_partial_csv_strikes_do_not_relabel_distant_contracts_as_atm():
+    day = Day("2026-04-02")
+    for strike in (24000, 24100):
+        day.add(Contract("CE", "2026-04-07", strike, 65, 0.05, "W"))
+    ls = day.listed(Settings())
+    assert list(universe(ls, 24054, 1)) == []
+    assert [(x.strike, label) for x, label in universe(ls, 24008, 1)] == [(24000, "ATM")]

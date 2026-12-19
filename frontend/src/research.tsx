@@ -1,0 +1,596 @@
+import { useEffect, useState } from 'react'
+import { Database, Download, FlaskConical, FolderClock, Play, RefreshCw, Upload } from 'lucide-react'
+import {
+  amount,
+  api,
+  Book,
+  books,
+  colour,
+  Coverage,
+  dateLabel,
+  decimal,
+  longSource,
+  Metric,
+  num,
+  pct,
+  prevDay,
+  Run,
+  Source,
+  today,
+  Tools,
+} from './types'
+import { MetricsTable, AccountToggle, Empty, Issues, Modal, Notice, Stat, Title } from './common'
+import { Limits } from './risk'
+
+const demoDates = ['2024-12-01', '2026-11-30']
+function CoverageList({ data }: { data: Coverage[] }) {
+  const [show, setShow] = useState(false)
+  if (!data.length)
+    return (
+      <Empty
+        title="No local market data"
+        text="Import candles or sync Dhan to test against real contracts."
+      />
+    )
+  const incomplete = (d: Coverage) =>
+    Object.values(d.priced ?? d.bars).some((x) => x < (d.expected ?? d.required ?? 1)) ||
+    d.notes.some((n) => !n.startsWith('Dhan sync'))
+  const problems = data.filter(incomplete)
+  return (
+    <div className="stack">
+      <div className="between wrap">
+        <div>
+          <b>
+            {num(data.length)} {data.length === 1 ? 'session' : 'sessions'}
+          </b>
+          <p>
+            {dateLabel(data[0].date)} – {dateLabel(data.at(-1)!.date)}
+          </p>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+          Warnings only ({problems.length})
+        </label>
+      </div>
+      <div className="scroll log">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Expected</th>
+              <th>Index</th>
+              <th>FUT</th>
+              <th>Calls</th>
+              <th>Puts</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...(show ? problems : data)].reverse().map((d) => (
+              <tr key={d.date}>
+                <td>{dateLabel(d.date)}</td>
+                <td>{d.expected ?? d.required ?? '—'}</td>
+                {(['INDEX', 'FUT', 'CE', 'PE'] as const).map((k) => (
+                  <td
+                    key={k}
+                    className={
+                      (d.priced ?? d.bars)[k] >= (d.expected ?? d.required ?? 1) ? '' : 'negative'
+                    }
+                  >
+                    {num((d.priced ?? d.bars)[k])}
+                  </td>
+                ))}
+                <td className="wrap-cell">
+                  {d.notes.filter((n) => !n.startsWith('Dhan sync')).join(' · ') ||
+                    (incomplete(d) ? 'Partial coverage' : 'Present')}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <small>
+        Minutes with at least one price in each group through{' '}
+        {data[0].expected ? 'the report cutoff' : '15:20 IST or an earlier session cutoff'}. Derivatives
+        require positive volume. A complete row can still have gaps for an individual strike. Entirely
+        absent dates are not listed.
+      </small>
+    </div>
+  )
+}
+
+export function DataSources({ t, close }: { t: Tools; close: () => void }) {
+  const { state: s, send, busy } = t
+  const [view, setView] = useState('Local data')
+  const [rows, load] = useState<Coverage[] | null>(null)
+  const yesterday = prevDay(today())
+  const [to, setTo] = useState(yesterday)
+  const [from, setFrom] = useState(String(+yesterday.slice(0, 4) - 2) + yesterday.slice(4))
+  const [depth, setDepth] = useState(3)
+  const [products, setProducts] = useState<string[]>(books)
+  const [resume, setResume] = useState(true)
+  const [file, setFile] = useState<File>()
+  const [msg, setMsg] = useState('')
+  const busyJob = s.job?.status === 'running'
+  useEffect(() => {
+    api<Coverage[]>('market')
+      .then(load)
+      .catch((e) => setMsg(e.message))
+  }, [s.job?.status])
+  return (
+    <Modal title="Market data" onClose={close} wide>
+      <div className="stack">
+        <div className="segments big">
+          {['Local data', 'Dhan API', 'CSV import'].map((v) => (
+            <button
+              key={v}
+              aria-pressed={view === v}
+              onClick={() => {
+                setView(v)
+                setMsg('')
+              }}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+        {view === 'Local data' && (
+          <>
+            <div className="between wrap">
+              <div className="row">
+                <Database size={19} />
+                <h3>Saved one-minute candles</h3>
+              </div>
+              <button
+                className="btn secondary"
+                onClick={() => {
+                  close()
+                  t.go('Backtest')
+                }}
+              >
+                <FlaskConical />
+                Backtest
+              </button>
+            </div>
+            {rows === null ? <p>Loading coverage…</p> : <CoverageList data={rows} />}
+            <Notice>
+              Demo sessions are generated locally and kept separate. Market backtests only use saved
+              real-data sessions.
+            </Notice>
+          </>
+        )}
+        {view === 'Dhan API' && (
+          <>
+            <div className="between wrap">
+              <h3>DhanHQ market data</h3>
+              <span className={'chip ' + (s.dhan_configured ? 'green' : 'amber')}>
+                {s.dhan_configured ? 'Credentials found' : 'Not configured'}
+              </span>
+            </div>
+            <p>
+              Start NiftyDesk with <code>--dhan</code> to enter credentials privately in your terminal.
+              You can also set <code>DHAN_CLIENT_ID</code> and <code>DHAN_ACCESS_TOKEN</code> in the
+              local server environment. Use a fresh token with an active Data API subscription. Keep
+              credentials out of chat.
+            </p>
+            {s.dhan_configured && (
+              <div className="row">
+                <button
+                  className="btn secondary"
+                  onClick={async () => {
+                    setMsg('Checking…')
+                    try {
+                      const c = await api<{ message: string }>('check', {})
+                      setMsg(c.message)
+                    } catch (e) {
+                      setMsg((e as Error).message)
+                    }
+                  }}
+                >
+                  <RefreshCw />
+                  Verify access
+                </button>
+              </div>
+            )}
+            <form
+              className="stack"
+              onSubmit={async (e) => {
+                e.preventDefault()
+                if (await send('sync', { start: from, end: to, products, depth, resume })) close()
+              }}
+            >
+              <div className="fields">
+                <label>
+                  From
+                  <input
+                    type="date"
+                    required
+                    min="2024-07-08"
+                    max={to}
+                    value={from}
+                    onChange={(e) => setFrom(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Through
+                  <input
+                    type="date"
+                    required
+                    min={from}
+                    max={yesterday}
+                    value={to}
+                    onChange={(e) => setTo(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="row wrap">
+                {books.map((b) => (
+                  <label key={b} className="check">
+                    <input
+                      type="checkbox"
+                      checked={products.includes(b)}
+                      onChange={(e) =>
+                        setProducts(
+                          e.target.checked ? [...products, b] : products.filter((v) => v !== b),
+                        )
+                      }
+                    />
+                    {b}
+                  </label>
+                ))}
+              </div>
+              {products.includes('Options') && (
+                <label>
+                  Download range around ATM
+                  <select value={depth} onChange={(e) => setDepth(+e.target.value)}>
+                    {[1, 2, 3, 5, 10].map((i) => (
+                      <option key={i} value={i}>
+                        ± {i} strikes
+                      </option>
+                    ))}
+                  </select>
+                  <small>
+                    Use a wider range for held contracts that move away from ATM. Some expiries have
+                    limited depth.
+                  </small>
+                </label>
+              )}
+              <label className="check">
+                <input type="checkbox" checked={resume} onChange={(e) => setResume(e.target.checked)} />
+                Skip sessions already synced at this depth
+              </label>
+              <Notice>
+                Two years can take hours. Start with a short test. Each finished session is saved.
+                Expired futures may require a CSV import.
+              </Notice>
+              <div className="row end">
+                <button
+                  className="btn primary"
+                  disabled={!s.dhan_configured || busy || busyJob || !products.length}
+                >
+                  <Download />
+                  Sync market data
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+        {view === 'CSV import' && (
+          <>
+            <h3>Import NIFTY 50 candles</h3>
+            <p>
+              Use one-minute bars in ascending session date order. Each timestamp is the minute start in
+              IST. Supply an INDEX row and the actual FUT, CE or PE rows for each minute you want to
+              test.
+            </p>
+            <div className="row">
+              <a className="btn secondary" href="/api/template.csv" download>
+                <Download />
+                CSV template
+              </a>
+            </div>
+            <div className="csv-example">
+              <code>2026-04-02 09:15,INDEX,,,,,,22700,22712,22699,22711,0,,,,</code>
+            </div>
+            <p>
+              Derivatives need expiry, lot size, rupee tick size, volume and series (W or M). Options
+              also need a strike. See the included sample and data guide.
+            </p>
+            <label className="file-field">
+              <Upload size={22} />
+              <span>{file?.name || 'Choose a CSV file'}</span>
+              <small>Up to 1 GiB · existing timestamps will be replaced</small>
+              <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0])} />
+            </label>
+            <div className="row end">
+              <button
+                className="btn primary"
+                disabled={!file || busy || busyJob}
+                onClick={async () => {
+                  const form = new FormData()
+                  form.append('file', file!)
+                  if (await send('import', form)) close()
+                }}
+              >
+                <Upload />
+                Import candles
+              </button>
+            </div>
+          </>
+        )}
+        {msg && <Notice>{msg}</Notice>}
+      </div>
+    </Modal>
+  )
+}
+
+function Benchmark({ label, m }: { label: string; m: Metric | null }) {
+  if (!m) return null
+  return (
+    <tr>
+      <td className="bold">
+        {label}
+        {!!m.unresolved?.length && ' · incomplete'}
+      </td>
+      <td>{num(m.trades)}</td>
+      <td>{pct(m.win_pct)}</td>
+      <td>{decimal(m.profit_factor)}</td>
+      <td>{decimal(m.sharpe)}</td>
+      <td>{pct(m.drawdown)}</td>
+      <td>{amount(m.fees)}</td>
+      <td className={'bold ' + colour(m.net)}>{amount(m.net, true, true)}</td>
+    </tr>
+  )
+}
+
+export function Backtest(t: Tools) {
+  const { state: s, report: r, send, busy } = t
+  const [source, setSource] = useState<Source>(r.source)
+  const [dates, setDates] = useState([r.start, r.end])
+  const [runs, setRuns] = useState<Run[]>([])
+  const [data, setData] = useState<Coverage[]>([])
+  const [cfg, setCfg] = useState(s.settings)
+  const [book, setBook] = useState<Book>('Futures')
+  const [show, setShow] = useState(false)
+  const a = r.accounts[book]
+  useEffect(() => {
+    api<Run[]>('runs')
+      .then(setRuns)
+      .catch((e) => t.toast(e.message, true))
+    api<Coverage[]>('market')
+      .then(setData)
+      .catch((e) => t.toast(e.message, true))
+  }, [s.run_id, s.job?.status])
+  const limits =
+    source === 'demo'
+      ? demoDates
+      : [data[0]?.date || '2024-04-01', data.at(-1)?.date || prevDay(today())]
+  return (
+    <>
+      <Title title="Backtesting" sub="Train on earlier sessions and evaluate on later ones.">
+        <button className="btn secondary" onClick={t.data}>
+          <Database />
+          Market data
+        </button>
+        <button className="btn secondary" onClick={() => setShow(true)}>
+          <FolderClock />
+          Saved runs
+        </button>
+      </Title>
+      <form
+        className="card stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          send('research', { source, start: dates[0], end: dates[1], settings: cfg })
+        }}
+      >
+        <h2>New backtest</h2>
+        <div className="row wrap replay-form">
+          <label>
+            Data source
+            <select
+              value={source}
+              onChange={(e) => {
+                const src = e.target.value as Source
+                setSource(src)
+                setDates(src === 'demo' ? demoDates : [data[0]?.date || '', data.at(-1)?.date || ''])
+              }}
+            >
+              <option value="demo">Synthetic demo</option>
+              <option value="market">Local market data</option>
+            </select>
+          </label>
+          {['Start date', 'End date'].map((k, i) => (
+            <label key={i}>
+              {k}
+              <input
+                type="date"
+                required
+                value={dates[i]}
+                min={limits[0]}
+                max={limits[1]}
+                onChange={(e) => setDates(dates.map((d, j) => (i === j ? e.target.value : d)))}
+              />
+            </label>
+          ))}
+          <button
+            className="btn primary"
+            disabled={busy || s.job?.status === 'running' || (source === 'market' && !data.length)}
+          >
+            <Play fill="currentColor" />
+            Run backtest
+          </button>
+        </div>
+        {source === 'market' && !data.length && (
+          <Notice warn>
+            Import or sync your first session in Market data. Real contracts and index candles are
+            required.
+          </Notice>
+        )}
+        <details>
+          <summary>Strategy and risk parameters</summary>
+          <Limits cfg={cfg} set={setCfg} compact />
+          <button type="button" className="text-link" onClick={() => setCfg(s.settings)}>
+            Use saved risk settings
+          </button>
+        </details>
+        <p>
+          Use at least 24 months for 12 months of training, monthly walk-forward tests and a three-month
+          frozen holdout. Short runs are exploratory.
+        </p>
+      </form>
+      <Issues report={r} />
+      <section className="card stack">
+        <div className="between wrap">
+          <div>
+            <h2>Selected results</h2>
+            <p>
+              {longSource(r.source)} · {dateLabel(r.test_start)} – {dateLabel(r.test_end)}
+            </p>
+          </div>
+          <AccountToggle value={book} onChange={setBook} />
+        </div>
+        <div className="tiles">
+          <Stat label="Data sessions" value={num(a.available_days) + ' / ' + num(r.sessions)} />
+          <Stat
+            label="Gross P&L"
+            value={amount(a.metrics.gross, true, true)}
+            cls={colour(a.metrics.gross)}
+          />
+          <Stat label="Net per trade" value={amount(a.metrics.expectancy, true, true)} />
+          <Stat label="Slippage in fills" value={amount(a.metrics.slippage, true)} />
+        </div>
+        <MetricsTable>
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Trades</th>
+              <th>Win rate</th>
+              <th>Profit factor</th>
+              <th>Sharpe</th>
+              <th>Max DD</th>
+              <th>Charges</th>
+              <th>Net P&L</th>
+            </tr>
+          </thead>
+          <tbody>
+            <Benchmark label="ML model" m={a.metrics} />
+            <Benchmark label="Double slippage" m={a.stress} />
+            <Benchmark label="Momentum" m={a.momentum} />
+            <Benchmark label="Cash" m={a.cash} />
+            <Benchmark label="ML · holdout only" m={a.holdout} />
+          </tbody>
+        </MetricsTable>
+        <p>
+          Momentum takes unfiltered breakouts, using ATM for options. Cash earns zero. Double slippage
+          keeps the model forecasts fixed. Drawdown uses closed trades and Sharpe uses daily returns.
+        </p>
+        <details>
+          <summary>Skipped setups and risk checks</summary>
+          <div className="facts">
+            {Object.entries(a.metrics.rejected || {}).map(([k, v]) => (
+              <span key={k}>
+                {k}
+                <b>{num(v)}</b>
+              </span>
+            ))}
+          </div>
+        </details>
+        <details>
+          <summary>Settings used for this report</summary>
+          <div className="facts">
+            {Object.entries(r.settings).map(([k, v]) => (
+              <span key={k}>
+                {k.replaceAll('_', ' ')}
+                <b>{String(v)}</b>
+              </span>
+            ))}
+          </div>
+        </details>
+      </section>
+      <section className="card stack">
+        <h2>Model validation</h2>
+        <p>
+          Two histogram gradient boosting models estimate net profit per lot. Each fit uses closed,
+          priced trades strictly before its test window. At least 80 eligible examples are required per
+          account.
+        </p>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Training through</th>
+                <th>Evaluation window</th>
+                <th>Futures examples</th>
+                <th>Options examples</th>
+                <th>Phase</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.folds.map((f) => (
+                <tr key={f.test_start}>
+                  <td>{dateLabel(f.train_end)}</td>
+                  <td>
+                    {dateLabel(f.test_start)} – {dateLabel(f.test_end)}
+                  </td>
+                  <td>{num(f.samples.Futures)}</td>
+                  <td>{num(f.samples.Options)}</td>
+                  <td>
+                    <span className={'chip ' + (f.holdout ? 'indigo' : '')}>
+                      {f.holdout ? 'Holdout' : 'Walk forward'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <details>
+          <summary>Signal features</summary>
+          <div className="row wrap">
+            {r.features.map((k) => (
+              <span className="chip" key={k}>
+                {k.replaceAll('_', ' ')}
+              </span>
+            ))}
+          </div>
+        </details>
+        <details>
+          <summary>Session coverage</summary>
+          <CoverageList data={r.coverage} />
+        </details>
+        <Notice>
+          Repeatedly changing settings after viewing holdout results can overfit the strategy. Synthetic
+          outcomes are for testing the software only.
+        </Notice>
+      </section>
+      {show && (
+        <Modal title="Saved backtests" onClose={() => setShow(false)}>
+          <div className="stack slim">
+            {runs.map((run, i) => (
+              <button
+                className="run-choice between"
+                key={run.id}
+                disabled={busy}
+                onClick={async () => {
+                  if (await send('select', { id: run.id })) setShow(false)
+                }}
+              >
+                <div>
+                  <b>
+                    {longSource(run.source)} ·{' '}
+                    {run.id === 'demo' ? 'Included run' : 'Run ' + (runs.length - 1 - i)}
+                  </b>
+                  <p>
+                    {dateLabel(run.start)} – {dateLabel(run.end)}
+                  </p>
+                </div>
+                <span className="chip">{s.run_id === run.id ? 'Selected' : 'Open'}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
