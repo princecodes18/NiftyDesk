@@ -408,6 +408,7 @@ def run_research(
                 "date": day.date,
                 "bars": covered,
                 "priced": distinct,
+                "has_open": bool(np.isfinite(day.index[0, O])),
                 "expected": day.cutoff(settings) + 1,
                 "setups": n,
                 "notes": day.notes,
@@ -503,4 +504,5 @@ def run_research(
         "test_end": dates[-1],
         "replay_start": details[-1]["test_start"],
         "features": list(FEATURES),
+        "minimum_samples": MIN_SAMPLES,
     }

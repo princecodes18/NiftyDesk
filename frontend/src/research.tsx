@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Database, Download, FlaskConical, FolderClock, Play, RefreshCw, Upload } from 'lucide-react'
 import {
   amount,
@@ -109,9 +109,40 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
   const [depth, setDepth] = useState(3)
   const [products, setProducts] = useState<string[]>(books)
   const [resume, setResume] = useState(true)
+  const [repair, setRepair] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [feedback, showFeedback] = useState<{ message: string; error: boolean }>()
+  const referenceInput = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File>()
   const [msg, setMsg] = useState('')
   const busyJob = s.job?.status === 'running'
+  const missing = (rows ?? []).filter((row) => {
+    const counts = row.priced ?? row.bars
+    return counts.INDEX > 0 && Math.min(counts.FUT, counts.CE, counts.PE) < (row.required ?? 366)
+  })
+  const blocked = missing.filter((d) =>
+    d.notes.some(
+      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan derivatives skipped'),
+    ),
+  ).length
+  const checkReference = async (file?: File) => {
+    setChecking(true)
+    showFeedback(undefined)
+    try {
+      const form = new FormData()
+      if (file) form.append('file', file)
+      const result = await api<{ message: string }>(
+        file ? 'reference/import' : 'reference/check',
+        file ? form : { date_iso: to },
+      )
+      showFeedback({ message: result.message, error: false })
+    } catch (e) {
+      showFeedback({ message: (e as Error).message, error: true })
+    } finally {
+      setChecking(false)
+      if (referenceInput.current) referenceInput.current.value = ''
+    }
+  }
   useEffect(() => {
     api<Coverage[]>('market')
       .then(load)
@@ -152,6 +183,39 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 Backtest
               </button>
             </div>
+            {missing.length > 0 && (
+              <Notice warn>
+                <div className="stack slim">
+                  <span>
+                    {blocked
+                      ? 'NSE contract lookup failed on ' +
+                        blocked +
+                        ' ' +
+                        (blocked === 1 ? 'date' : 'dates') +
+                        '. Dhan received no derivative requests for those failed lookups.'
+                      : 'Some dates have incomplete derivative prices.'}{' '}
+                    Reuse the saved index candles to check the missing contracts.
+                  </span>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => {
+                        setFrom(missing[0].date)
+                        setTo(missing.at(-1)!.date)
+                        setRepair(true)
+                        setView('Dhan API')
+                        showFeedback(undefined)
+                        setMsg('')
+                      }}
+                    >
+                      <RefreshCw />
+                      Retry missing derivatives
+                    </button>
+                  </div>
+                </div>
+              </Notice>
+            )}
             {rows === null ? <p>Loading coverage…</p> : <CoverageList data={rows} />}
             <Notice>
               Demo sessions are generated locally and kept separate. Market backtests only use saved
@@ -196,7 +260,14 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
               className="stack"
               onSubmit={async (e) => {
                 e.preventDefault()
-                if (await send('sync', { start: from, end: to, products, depth, resume })) close()
+                if (
+                  await send(
+                    'sync',
+                    { start: from, end: to, products, depth, resume, repair_only: repair },
+                    setMsg,
+                  )
+                )
+                  close()
               }}
             >
               <div className="fields">
@@ -219,9 +290,52 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                     min={from}
                     max={yesterday}
                     value={to}
-                    onChange={(e) => setTo(e.target.value)}
+                    onChange={(e) => {
+                      setTo(e.target.value)
+                      showFeedback(undefined)
+                    }}
                   />
                 </label>
+              </div>
+              <div className="stack slim">
+                <h3>NSE contract files</h3>
+                <small>
+                  Check the Through date or load a trusted NiftyDesk reference ZIP. This step needs no
+                  Dhan login. Sync afterward to fetch prices.
+                </small>
+                <div className="row wrap">
+                  <button
+                    className="btn secondary"
+                    type="button"
+                    disabled={checking || busyJob || !to || to > yesterday}
+                    onClick={() => checkReference()}
+                  >
+                    <RefreshCw />
+                    Check NSE files
+                  </button>
+                  <input
+                    type="file"
+                    hidden
+                    accept=".zip"
+                    aria-label="NSE reference ZIP"
+                    ref={referenceInput}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) checkReference(f)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn secondary"
+                    disabled={checking || busyJob}
+                    onClick={() => referenceInput.current?.click()}
+                  >
+                    <Upload />
+                    Import reference pack
+                  </button>
+                </div>
+                {checking && <p role="status">Checking contract files…</p>}
+                {feedback && <Notice warn={feedback.error}>{feedback.message}</Notice>}
               </div>
               <div className="row wrap">
                 {books.map((b) => (
@@ -256,20 +370,42 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 </label>
               )}
               <label className="check">
-                <input type="checkbox" checked={resume} onChange={(e) => setResume(e.target.checked)} />
-                Skip sessions already synced at this depth
+                <input
+                  type="checkbox"
+                  checked={repair}
+                  disabled={!repair && !missing.length}
+                  onChange={(e) => setRepair(e.target.checked)}
+                />
+                Only retry missing derivatives on saved index dates
               </label>
-              <Notice>
-                Two years can take hours. Start with a short test. Each finished session is saved.
-                Expired futures may require a CSV import.
-              </Notice>
+              {!repair && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={resume}
+                    onChange={(e) => setResume(e.target.checked)}
+                  />
+                  Skip sessions already synced at this depth
+                </label>
+              )}
+              {repair ? (
+                <Notice>
+                  Existing prices are preserved. Use a full sync for missing index candles or a wider
+                  strike range. Run a new backtest after the sync.
+                </Notice>
+              ) : (
+                <Notice>
+                  Two years can take hours. Start with a short test. Each finished session is saved.
+                  Expired futures may require a CSV import.
+                </Notice>
+              )}
               <div className="row end">
                 <button
                   className="btn primary"
-                  disabled={!s.dhan_configured || busy || busyJob || !products.length}
+                  disabled={!s.dhan_configured || busy || busyJob || checking || !products.length}
                 >
                   <Download />
-                  Sync market data
+                  {repair ? 'Sync missing derivatives' : 'Sync market data'}
                 </button>
               </div>
             </form>
@@ -309,7 +445,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 onClick={async () => {
                   const form = new FormData()
                   form.append('file', file!)
-                  if (await send('import', form)) close()
+                  if (await send('import', form, setMsg)) close()
                 }}
               >
                 <Upload />

@@ -36,6 +36,10 @@ If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The app
 4. In **Backtest**, select **Local market data**, choose dates, review settings, then **Run backtest**. Target two years of complete sessions. Shorter samples are labelled exploratory. Review the holdout, double-slippage comparison and coverage before interpreting performance. A successful run alone does not establish an edge.
 5. For streaming **paper** trades, select a trained market-data run in **Saved runs**. Use **Signals → Dhan feed → Connect paper feed** during a regular NSE weekday session. The app refuses the built-in synthetic model. Keep the local server awake and connected. A disconnected stream has no executable prices.
 
+### If only the index has data
+
+Open **Market data → Local data → Retry missing derivatives**. Pick a saved trading date in **Through** and use **Check NSE files**. If your computer cannot download the dated contract files, choose **Import reference pack** and select a trusted NiftyDesk reference ZIP. Then click **Sync missing derivatives** and run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains how the lookup, price requests and training checks differ.
+
 ## Starting assumptions
 
 | Setting | Default |

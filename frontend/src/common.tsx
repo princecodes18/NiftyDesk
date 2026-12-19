@@ -105,22 +105,65 @@ export function Issues({ report: r }: { report: Report }) {
           dateLabel(unresolved.date) +
           '. The position has a price gap. Results are incomplete.',
       ]
-    if (!a.trained) return [b + ' has insufficient samples for model training.']
+    if (!a.trained) {
+      const samples = r.folds.at(-1)?.samples[b] ?? 0
+      const anyPrices = r.coverage.some((d) =>
+        b === 'Futures' ? d.bars.FUT > 0 : d.bars.CE + d.bars.PE > 0,
+      )
+      const cause = anyPrices
+        ? ''
+        : b === 'Futures'
+          ? 'No priced futures candles. '
+          : 'No priced call or put candles. '
+      return [
+        cause +
+          b +
+          ' model has ' +
+          num(samples) +
+          ' of ' +
+          num(r.minimum_samples ?? 80) +
+          ' required training examples.',
+      ]
+    }
     if (a.available_days < r.sessions)
       return [b + ' has data for ' + a.available_days + ' of ' + r.sessions + ' sessions.']
     return []
   })
-  const indexGaps = r.coverage.filter((d) => d.bars.INDEX < (d.expected ?? 1)).length
-  if (indexGaps)
+  const blocked = r.coverage.filter((d) =>
+    d.notes.some(
+      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan derivatives skipped'),
+    ),
+  ).length
+  if (blocked)
+    issues.unshift(
+      'NSE contract lookup blocked derivative requests on ' +
+        blocked +
+        ' dates. Open Market data, retry missing derivatives and run a new backtest.',
+    )
+  const indexGaps = r.coverage.filter((d) => d.bars.INDEX < (d.expected ?? 1))
+  if (indexGaps.length === 1) {
+    const d = indexGaps[0]
+    issues.push(
+      dateLabel(d.date) +
+        ' has ' +
+        d.bars.INDEX +
+        ' of ' +
+        d.expected +
+        ' expected index minutes.' +
+        (d.has_open === false ? ' No 09:15 open was available, so the strategy skipped this date.' : ''),
+    )
+  } else if (indexGaps.length > 1)
     issues.push(
       'Incomplete index data on ' +
-        indexGaps +
+        indexGaps.length +
         ' of ' +
         r.sessions +
         ' sessions. Check session coverage in Backtest.',
     )
   if (!r.full)
-    issues.push('Short or incomplete history. This is an exploratory run without a separate holdout.')
+    issues.push(
+      'Exploratory run. A separate holdout requires about 24 months of regularly populated history.',
+    )
   return issues.length ? <Notice warn>{issues.join(' ')}</Notice> : null
 }
 export function BookIcon({ book }: { book: Book }) {

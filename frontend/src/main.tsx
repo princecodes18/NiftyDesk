@@ -115,7 +115,7 @@ function App() {
   const go = (p: Page) => {
     location.hash = p.toLowerCase()
   }
-  const send = async (path: string, payload: unknown = {}) => {
+  const send = async (path: string, payload: unknown = {}, onError?: (message: string) => void) => {
     if (busy) return false
     setBusy(true)
     try {
@@ -124,7 +124,8 @@ function App() {
       else await refresh()
       return true
     } catch (e) {
-      toast((e as Error).message, true)
+      if (onError) onError((e as Error).message)
+      else toast((e as Error).message, true)
       return false
     } finally {
       setBusy(false)

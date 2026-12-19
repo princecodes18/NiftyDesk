@@ -84,6 +84,7 @@ export type Coverage = {
   bars: Record<'INDEX' | 'FUT' | 'CE' | 'PE', number>
   priced?: Record<'INDEX' | 'FUT' | 'CE' | 'PE', number>
   required?: number
+  has_open?: boolean
   notes: string[]
   close?: string
   expected?: number
@@ -99,6 +100,7 @@ export type Fold = {
   sessions: number
 }
 export type Report = {
+  minimum_samples?: number
   accounts: Record<Book, Account>
   shadows: Record<Bucket, { metrics: Metric; trades: Trade[] }>
   coverage: Coverage[]
@@ -196,7 +198,7 @@ export type Tools = {
   inspect: (t: Trade) => void
   data: () => void
   toast: (msg: string, error?: boolean) => void
-  send: (url: string, payload?: unknown) => Promise<boolean>
+  send: (url: string, payload?: unknown, onError?: (message: string) => void) => Promise<boolean>
   control: (action: string, speed?: number) => Promise<boolean>
   busy: boolean
 }

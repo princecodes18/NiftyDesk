@@ -2,111 +2,16 @@
 
 from __future__ import annotations
 
-import csv
-import gzip
-import io
-import json
-from dataclasses import asdict
 from datetime import date, datetime, timedelta
-from pathlib import Path
-from zipfile import BadZipFile, ZipFile
 
-import httpx
 import numpy as np
 
 from .dhan import DataError, Dhan, RateLimit, SessionError, insert_bars, observations
 from .domain import INDEX, IST, Contract, Day, Settings, blank
 from .market import Market
+from .nse import NSEAccessError, NSEError, parse_nse, reference
 
-ARCHIVE = "https://nsearchives.nseindia.com/content/fo/"
-
-
-def _nifty_rows(source):
-    # Filter before CSV parsing: daily contract files contain many non-index rows.
-    lines = io.TextIOWrapper(source, encoding="utf-8-sig")
-    header = next(lines)
-    reader = csv.DictReader(
-        (line for line in lines if ",NIFTY," in line), fieldnames=next(csv.reader([header]))
-    )
-    return [r for r in reader if r["TckrSymb"] == "NIFTY"]
-
-
-def parse_nse(iso: str, bhav: bytes, master: bytes):
-    with ZipFile(io.BytesIO(bhav)) as archive:
-        name = next(n for n in archive.namelist() if n.lower().endswith(".csv"))
-        with archive.open(name) as stream:
-            rows = [
-                r
-                for r in _nifty_rows(stream)
-                if r["TradDt"] == iso and r["FinInstrmTp"] in ("IDF", "IDO")
-            ]
-    with gzip.GzipFile(fileobj=io.BytesIO(master)) as stream:
-        meta = {r["FinInstrmId"]: r for r in _nifty_rows(stream)}
-    monthly = {r["FininstrmActlXpryDt"] or r["XpryDt"] for r in rows if r["FinInstrmTp"] == "IDF"}
-    contracts = []
-    prices = {}
-    for row in rows:
-        code = row["FinInstrmId"]
-        ref = meta.get(code)
-        if not ref:
-            continue
-        expiry = row["FininstrmActlXpryDt"] or row["XpryDt"]
-        if expiry < iso:
-            continue
-        future = row["FinInstrmTp"] == "IDF"
-        if not future and row["OptnTp"] not in ("CE", "PE"):
-            continue
-        strike = 0 if future else int(float(row["StrkPric"]))
-        lot = int(float(row["NewBrdLotQty"]))
-        if int(float(ref["NewBrdLotQty"])) != lot:
-            raise DataError("NSE reference files disagree on lot size.")
-        item = Contract(
-            "FUT" if future else row["OptnTp"],
-            expiry,
-            strike,
-            lot,
-            float(ref["BidIntrvl"]) / 100,
-            "M" if expiry in monthly else "W",
-            code,
-        )
-        contracts.append(asdict(item))
-        prices[item.key] = [float(row["LwPric"] or 0), float(row["HghPric"] or 0)]
-    if not contracts:
-        raise DataError("No NIFTY contracts in the NSE archive.")
-    return {"contracts": contracts, "ranges": prices}
-
-
-def reference(iso: str, folder: Path):
-    """Cache only compact NIFTY metadata. No Dhan headers on these public requests."""
-    folder.mkdir(exist_ok=True, parents=True)
-    cache = folder / f"{iso}.json"
-    if cache.is_file():
-        return json.loads(cache.read_text())
-    day = date.fromisoformat(iso)
-    try:
-        with httpx.Client(timeout=40, follow_redirects=True) as client:
-            bhav = client.get(ARCHIVE + f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip")
-            bhav.raise_for_status()
-            master = client.get(ARCHIVE + f"NSE_FO_contract_{day:%d%m%Y}.csv.gz")
-            master.raise_for_status()
-        result = parse_nse(iso, bhav.content, master.content)
-    except (
-        httpx.HTTPError,
-        OSError,
-        ValueError,
-        KeyError,
-        StopIteration,
-        EOFError,
-        BadZipFile,
-        csv.Error,
-    ):
-        raise DataError(
-            "NSE session reference unavailable. Import contract metadata and bars by CSV."
-        ) from None
-    tmp = cache.with_suffix(".part")
-    tmp.write_text(json.dumps(result))
-    tmp.replace(cache)
-    return result
+__all__ = ["parse_nse", "reference", "sync"]
 
 
 def _fetch_day(client, day, ref, depth, progress, today, products):
@@ -202,39 +107,69 @@ def _fetch_day(client, day, ref, depth, progress, today, products):
                 day.notes.append(f"No verified {kind} candles.")
 
 
-def sync(market: Market, start: str, end: str, *, products, depth, resume, progress):
+def _missing_products(row, requested):
+    """Retry incomplete books on saved index dates, never resync a complete book."""
+    counts = row.get("priced", row["bars"])
+    required = row.get("required", 366)
+    missing = []
+    if "Futures" in requested and counts["FUT"] < required:
+        missing.append("Futures")
+    if "Options" in requested and min(counts["CE"], counts["PE"]) < required:
+        missing.append("Options")
+    return missing
+
+
+def sync(market: Market, start: str, end: str, *, products, depth, resume, progress, repair_only=False):
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     today = datetime.now(IST).date().isoformat()
     if first > last or end >= today or start < "2024-07-08" or (last - first).days > 1825:
         raise ValueError("Choose completed sessions since 8 July 2024, up to five years per sync.")
     key = f"Dhan sync • {','.join(sorted(products))} • depth {depth}"
-    complete = {d["date"] for d in market.overview() if key in d["notes"]} if resume else set()
-    done = 0
-    gaps = 0
+    stored = {d["date"]: d for d in market.overview() if start <= d["date"] <= end}
+    complete = {iso for iso, d in stored.items() if key in d["notes"]} if resume else set()
+    repairs = {}
+    if repair_only:
+        repairs = {
+            iso: missing
+            for iso, d in stored.items()
+            if d["bars"]["INDEX"] > 0 and (missing := _missing_products(d, products))
+        }
+        if not repairs:
+            raise ValueError(
+                "No saved index dates with missing derivatives in that range. Use a full sync to download new dates or more strikes."
+            )
+    done = gaps = blocked = 0
+    offline_reason = ""
     with Dhan() as client:
         client.profile()
         cursor = first
         total = (last - first).days + 1
         while cursor <= last:
             stop = min(cursor + timedelta(days=88), last)
-            progress((cursor - first).days / total, f"Retrieving NIFTY 50 index through {stop}")
-            block = client.history(INDEX, cursor.isoformat(), stop.isoformat())
             sessions = {}
-            for iso, m, _, raw in observations(block, derivative=False):
-                if cursor.isoformat() <= iso <= stop.isoformat() and iso not in complete:
-                    if iso not in sessions:
-                        sessions[iso] = blank()
-                    sessions[iso][m] = raw
+            if repair_only:
+                sessions = {
+                    iso: None for iso in repairs if cursor.isoformat() <= iso <= stop.isoformat()
+                }
+            else:
+                progress((cursor - first).days / total, f"Retrieving NIFTY 50 index through {stop}")
+                block = client.history(INDEX, cursor.isoformat(), stop.isoformat())
+                for iso, m, _, raw in observations(block, derivative=False):
+                    if cursor.isoformat() <= iso <= stop.isoformat() and iso not in complete:
+                        if iso not in sessions:
+                            sessions[iso] = blank()
+                        sessions[iso][m] = raw
             for iso in sorted(sessions):
                 ratio = (date.fromisoformat(iso) - first).days / total
                 progress(ratio, f"Looking up dated NSE contracts for {iso}")
                 day = market.day_or_new(iso)
-                missing = ~np.isfinite(day.index[:, 3])
-                missing[day.close :] = False
-                day.index[missing] = sessions[iso][missing]
+                if not repair_only:
+                    missing = ~np.isfinite(day.index[:, 3])
+                    missing[day.close :] = False
+                    day.index[missing] = sessions[iso][missing]
                 day.notes = [n for n in day.notes if n.startswith("Dhan sync")]
                 try:
-                    ref = reference(iso, market.folder.parent / "reference")
+                    ref = reference(iso, market.folder.parent / "reference", offline_reason)
                     _fetch_day(
                         client,
                         day,
@@ -242,10 +177,17 @@ def sync(market: Market, start: str, end: str, *, products, depth, resume, progr
                         depth,
                         lambda text, ratio=ratio: progress(ratio, text),
                         today,
-                        products,
+                        repairs[iso] if repair_only else products,
                     )
                 except (RateLimit, SessionError):
                     raise
+                except NSEError as exc:
+                    if isinstance(exc, NSEAccessError):
+                        offline_reason = str(exc)
+                    blocked += 1
+                    day.notes.append(
+                        f"{exc} Dhan derivatives skipped. Check NSE files or import a reference pack."
+                    )
                 except DataError as exc:
                     day.notes.append(str(exc))
                 cutoff = day.cutoff(Settings())
@@ -260,14 +202,24 @@ def sync(market: Market, start: str, end: str, *, products, depth, resume, progr
                         day.notes.append(f"{kind} has {minutes[kind]} of {cutoff + 1} priced minutes.")
                 if any(not note.startswith("Dhan sync") for note in day.notes):
                     gaps += 1
-                elif key not in day.notes:
+                elif not repair_only and key not in day.notes:
+                    # A repair can skip a book or a wider chain; never mark a
+                    # partial fetch as a complete sync at a new depth.
                     day.notes.append(key)
                 market.save([day])
                 done += 1
             cursor = stop + timedelta(days=1)
-    if not done and not any(start <= d <= end for d in complete):
+    if not done and not complete:
         raise DataError("No index candles returned for these dates. Check market holidays and access.")
     noun = "session" if done == 1 else "sessions"
-    return (
-        f"{done} {noun} saved · {gaps} with coverage warnings · previously completed sessions retained."
+    outcome = f"{done} {noun} saved · {gaps} with coverage warnings."
+    if blocked:
+        return (
+            outcome
+            + f" NSE lookup failed on {blocked}. Dhan derivatives skipped for those dates. See Market data."
+        )
+    return outcome + (
+        " Saved index candles were reused."
+        if repair_only
+        else " Previously completed sessions retained."
     )

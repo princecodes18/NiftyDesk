@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
 import time
 from datetime import date, datetime, timedelta
 from math import isfinite
@@ -134,7 +135,10 @@ class Dhan:
             if code in ("DH-901", "DH-902", "DH-903", "806", "807", "808", "809", "810"):
                 raise SessionError("Dhan access denied. Check token validity and data entitlements.")
             if res.status_code != 200 or data.get("status") == "failure" or code:
-                raise DataError(f"Dhan returned no usable data for {route} (HTTP {res.status_code}).")
+                detail = f" · {code}" if re.fullmatch(r"(?:DH-|RL)?[0-9]{3}", code) else ""
+                raise DataError(
+                    f"Dhan returned no usable data for {route} (HTTP {res.status_code}{detail})."
+                )
             return data
         raise DataError("No Dhan response.")
 

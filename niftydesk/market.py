@@ -145,6 +145,7 @@ class Market:
                     "notes": day.notes,
                     "close": clock(day.close),
                     "priced": distinct,
+                    "has_open": bool(np.isfinite(day.index[0, 0])),
                     "required": cutoff + 1,
                 }
                 if any(np.isfinite(data[day.close :, 3]).any() for data in day.bars.values()):

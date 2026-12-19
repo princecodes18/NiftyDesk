@@ -22,6 +22,8 @@ from pydantic import Field
 from .dhan import DataError, Dhan
 from .domain import Settings, Strict
 from .market import CSV_COLUMNS
+from .nse import PACK_LIMIT, import_pack
+from .nse import check as check_contracts
 from .runtime import PROJECT, Runtime
 
 
@@ -55,6 +57,11 @@ class SyncRequest(Strict):
     products: set[Literal["Futures", "Options"]] = Field(min_length=1)
     depth: int = Field(default=3, ge=1, le=10)
     resume: bool = True
+    repair_only: bool = False
+
+
+class CheckDate(Strict):
+    date_iso: date
 
 
 def csv_download(rows, name):
@@ -221,6 +228,20 @@ def create_app(root: Path | None = None):
     @app.post("/api/sync")
     def sync(params: SyncRequest):
         return app.state.runtime.sync_job(params.model_dump(mode="json"))
+
+    @app.post("/api/reference/check")
+    def check_nse(params: CheckDate):
+        # Independent of Dhan credentials. The lookup does not call a broker.
+        return check_contracts(params.date_iso.isoformat(), app.state.runtime.root / "reference")
+
+    @app.post("/api/reference/import")
+    def load_nse(file: UploadFile):
+        try:
+            if not file.filename or not file.filename.lower().endswith(".zip"):
+                raise ValueError("Choose a NiftyDesk reference pack (.zip).")
+            return import_pack(file.file.read(PACK_LIMIT + 1), app.state.runtime.root / "reference")
+        finally:
+            file.file.close()
 
     @app.post("/api/import")
     def import_csv(file: UploadFile):
