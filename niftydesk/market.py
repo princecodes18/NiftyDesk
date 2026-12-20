@@ -129,6 +129,31 @@ class Market:
         except KeyError:
             return Day(iso)
 
+    def reconcile_references(self, references: dict) -> int:
+        """Keep historical bars, but flag a previously overlooked nearer expiry."""
+        changed = []
+        for row in self.overview():
+            iso = row["date"]
+            if iso not in references or not any(row["bars"][k] for k in ("FUT", "CE", "PE")):
+                continue
+            day = self.get(iso)
+            future, options, _ = day.listed(Settings())
+            future_expiry = future.expiry if future else ""
+            option_expiry = min((c.expiry for c in options.values()), default="")
+            nearer = [
+                Contract(**c)
+                for c in references[iso]["contracts"]
+                if c["expiry"] < (future_expiry if c["kind"] == "FUT" else option_expiry)
+            ]
+            if not nearer:
+                continue
+            for contract in nearer:
+                day.add(contract)
+            day.notes = [n for n in day.notes if not n.startswith("Dhan sync")]
+            day.notes.append("Earlier front expiry found. Sync missing derivatives for this session.")
+            changed.append(day)
+        return self.save(changed) if changed else 0
+
     def save(self, days):
         staged = []
         try:

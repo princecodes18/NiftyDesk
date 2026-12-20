@@ -23,6 +23,37 @@ import { MetricsTable, AccountToggle, Empty, Issues, Modal, Notice, Stat, Title 
 import { Limits } from './risk'
 
 const demoDates = ['2024-12-01', '2026-11-30']
+type CandleTest = {
+  date: string
+  expected: number
+  feeds: { feed: string; status: 'sample' | 'error' | 'skipped'; minutes: number | null; note: string }[]
+}
+
+function CandleResults({ result }: { result: CandleTest }) {
+  return (
+    <div className="stack slim candle-results" role="status">
+      <b>Dhan samples · {dateLabel(result.date)}</b>
+      {result.feeds.map(({ feed, status, minutes, note }) => (
+        <div key={feed} className="sample">
+          <strong>{feed}</strong>
+          <span className={'chip ' + (minutes === result.expected ? 'green' : 'amber')}>
+            {status === 'error'
+              ? 'Error'
+              : status === 'skipped'
+                ? 'Skipped'
+                : minutes + ' / ' + result.expected + ' min'}
+          </span>
+          <span>{note}</span>
+        </div>
+      ))}
+      <small>
+        Counts run through 15:20 IST. Derivatives need positive volume. Sync to verify contract prices
+        and save the candles.
+      </small>
+    </div>
+  )
+}
+
 function CoverageList({ data }: { data: Coverage[] }) {
   const [show, setShow] = useState(false)
   if (!data.length)
@@ -110,7 +141,9 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
   const [products, setProducts] = useState<string[]>(books)
   const [resume, setResume] = useState(true)
   const [repair, setRepair] = useState(false)
-  const [checking, setChecking] = useState(false)
+  const [check, setCheck] = useState<'nse' | 'dhan' | null>(null)
+  const checking = check !== null
+  const [sample, setSample] = useState<CandleTest>()
   const [feedback, showFeedback] = useState<{ message: string; error: boolean }>()
   const referenceInput = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File>()
@@ -126,7 +159,8 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
     ),
   ).length
   const checkReference = async (file?: File) => {
-    setChecking(true)
+    setCheck('nse')
+    setSample(undefined)
     showFeedback(undefined)
     try {
       const form = new FormData()
@@ -136,11 +170,25 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
         file ? form : { date_iso: to },
       )
       showFeedback({ message: result.message, error: false })
+      if (file) load(await api<Coverage[]>('market'))
     } catch (e) {
       showFeedback({ message: (e as Error).message, error: true })
     } finally {
-      setChecking(false)
+      setCheck(null)
       if (referenceInput.current) referenceInput.current.value = ''
+    }
+  }
+  const testDhan = async () => {
+    setCheck('dhan')
+    setSample(undefined)
+    showFeedback(undefined)
+    setMsg('')
+    try {
+      setSample(await api<CandleTest>('check/candles', { date_iso: to }))
+    } catch (e) {
+      showFeedback({ message: (e as Error).message, error: true })
+    } finally {
+      setCheck(null)
     }
   }
   useEffect(() => {
@@ -205,6 +253,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                         setTo(missing.at(-1)!.date)
                         setRepair(true)
                         setView('Dhan API')
+                        setSample(undefined)
                         showFeedback(undefined)
                         setMsg('')
                       }}
@@ -241,6 +290,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
               <div className="row">
                 <button
                   className="btn secondary"
+                  disabled={checking || busyJob}
                   onClick={async () => {
                     setMsg('Checking…')
                     try {
@@ -289,19 +339,21 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                     required
                     min={from}
                     max={yesterday}
+                    disabled={checking}
                     value={to}
                     onChange={(e) => {
                       setTo(e.target.value)
                       showFeedback(undefined)
+                      setSample(undefined)
                     }}
                   />
                 </label>
               </div>
               <div className="stack slim">
-                <h3>NSE contract files</h3>
+                <h3>Data checks{to && ' · ' + dateLabel(to)}</h3>
                 <small>
-                  Check the Through date or load a trusted NiftyDesk reference ZIP. This step needs no
-                  Dhan login. Sync afterward to fetch prices.
+                  Check NSE for contract IDs and test Dhan for prices. If NSE is unreachable, import a
+                  NiftyDesk reference pack or the original NSE F&amp;O bhavcopy ZIP.
                 </small>
                 <div className="row wrap">
                   <button
@@ -333,9 +385,25 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                     <Upload />
                     Import reference pack
                   </button>
+                  {s.dhan_configured && (
+                    <button
+                      className="btn secondary"
+                      type="button"
+                      disabled={checking || busyJob || !to || to > yesterday}
+                      onClick={testDhan}
+                    >
+                      <FlaskConical />
+                      Test Dhan candles
+                    </button>
+                  )}
                 </div>
-                {checking && <p role="status">Checking contract files…</p>}
+                {checking && (
+                  <p role="status">
+                    {check === 'nse' ? 'Checking contract files…' : 'Testing Dhan candles…'}
+                  </p>
+                )}
                 {feedback && <Notice warn={feedback.error}>{feedback.message}</Notice>}
+                {sample && <CandleResults result={sample} />}
               </div>
               <div className="row wrap">
                 {books.map((b) => (

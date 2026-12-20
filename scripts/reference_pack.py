@@ -1,26 +1,21 @@
-"""Create a private NiftyDesk reference ZIP from two downloaded NSE files per date."""
+"""Create a private reference pack from downloaded NSE F&O UDiFF daily reports."""
 
 import argparse
 import json
-import re
-from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from niftydesk.domain import Contract, Day, Settings
-from niftydesk.nse import PACK_LIMIT, filenames, parse_nse
+from niftydesk.nse import BHAV_FILE, PACK_LIMIT, filenames, front_reference, parse_nse
 
 
 def build(folder: Path, target: Path):
     pairs = {}
     for file in folder.glob("BhavCopy_NSE_FO_*.csv.zip"):
-        match = re.fullmatch(r"BhavCopy_NSE_FO_0_0_0_([0-9]{8})_F_0000\.csv\.zip", file.name)
+        match = BHAV_FILE.fullmatch(file.stem)
         if match:
             iso = date.fromisoformat(match[1]).isoformat()
             master = folder / filenames(iso)[1]
-            if not master.is_file():
-                raise ValueError(f"Missing {master.name}")
             pairs[iso] = (file, master)
     if not 1 <= len(pairs) <= 750:
         raise ValueError("Choose a folder of matching NSE files for 1–750 trading days.")
@@ -31,19 +26,10 @@ def build(folder: Path, target: Path):
     try:
         with ZipFile(temp, "w", ZIP_DEFLATED, compresslevel=9) as pack:
             for iso, (bhav, master) in sorted(pairs.items()):
-                data = parse_nse(iso, bhav.read_bytes(), master.read_bytes())
-                day = Day(iso)
-                for obj in data["contracts"]:
-                    day.add(Contract(**obj))
-                future, options, _ = day.listed(Settings())
-                if future is None or {c.kind for c in options.values()} != {"CE", "PE"}:
-                    raise ValueError(f"Missing front contracts for {iso}.")
-                selected = [future] + sorted(options.values(), key=lambda c: c.key)
-                ref = {
-                    "date": iso,
-                    "contracts": [asdict(c) for c in selected],
-                    "ranges": {c.key: data["ranges"][c.key] for c in selected},
-                }
+                data = parse_nse(
+                    iso, bhav.read_bytes(), master.read_bytes() if master.is_file() else None
+                )
+                ref = front_reference(data)
                 pack.writestr(
                     f"data/reference/{iso}.json",
                     json.dumps(ref, allow_nan=False, separators=(",", ":")),
@@ -59,7 +45,7 @@ def build(folder: Path, target: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "folder", type=Path, help="Directory of original NSE bhavcopy ZIP and contract GZ pairs"
+        "folder", type=Path, help="Original NSE bhavcopy ZIPs and, if needed, contract GZ files"
     )
     parser.add_argument("--output", type=Path, default=Path("artifacts/nse-references.zip"))
     args = parser.parse_args()

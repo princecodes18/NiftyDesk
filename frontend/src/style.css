@@ -1044,6 +1044,29 @@ input[type='checkbox'] {
   background: #fff6e5;
   color: #815911;
 }
+.candle-results {
+  border: 1px solid var(--hair);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 13px;
+}
+.candle-results .sample {
+  display: grid;
+  grid-template-columns: 64px 110px 1fr;
+  gap: 6px 12px;
+  align-items: center;
+  justify-items: start;
+  color: var(--sub);
+}
+@media (max-width: 650px) {
+  .candle-results .sample {
+    grid-template-columns: 64px 1fr;
+  }
+  .candle-results .sample > :last-child {
+    grid-column: 1 / -1;
+  }
+}
 .job {
   position: relative;
   align-items: center;

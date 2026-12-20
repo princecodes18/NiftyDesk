@@ -21,6 +21,7 @@ from pydantic import Field
 
 from .dhan import DataError, Dhan
 from .domain import Settings, Strict
+from .history import check_candles
 from .market import CSV_COLUMNS
 from .nse import PACK_LIMIT, import_pack
 from .nse import check as check_contracts
@@ -223,7 +224,14 @@ def create_app(root: Path | None = None):
     def check():
         with Dhan() as client:
             client.profile()
-        return {"message": "Token accepted. A historical data sync will verify your Data API plan."}
+        return {"message": "Token accepted. Use Test Dhan candles to check price data for one date."}
+
+    @app.post("/api/check/candles")
+    def probe_dhan(params: CheckDate):
+        rt = app.state.runtime
+        if rt.job and rt.job["status"] == "running":
+            raise ValueError("Wait for the current job to finish before testing Dhan.")
+        return check_candles(params.date_iso.isoformat(), rt.root / "reference")
 
     @app.post("/api/sync")
     def sync(params: SyncRequest):
@@ -238,8 +246,16 @@ def create_app(root: Path | None = None):
     def load_nse(file: UploadFile):
         try:
             if not file.filename or not file.filename.lower().endswith(".zip"):
-                raise ValueError("Choose a NiftyDesk reference pack (.zip).")
-            return import_pack(file.file.read(PACK_LIMIT + 1), app.state.runtime.root / "reference")
+                raise ValueError("Choose a NiftyDesk reference pack or NSE F&O bhavcopy ZIP.")
+            rt = app.state.runtime
+            with rt.lock:
+                if rt.job and rt.job["status"] == "running":
+                    raise ValueError("Wait for the current data or research job to finish.")
+                return import_pack(
+                    file.file.read(PACK_LIMIT + 1),
+                    rt.root / "reference",
+                    reconcile=rt.market.reconcile_references,
+                )
         finally:
             file.file.close()
 

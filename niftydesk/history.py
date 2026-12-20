@@ -7,11 +7,90 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from .dhan import DataError, Dhan, RateLimit, SessionError, insert_bars, observations
-from .domain import INDEX, IST, Contract, Day, Settings, blank
+from .domain import INDEX, IST, Contract, Day, O, Settings, blank
 from .market import Market
-from .nse import NSEAccessError, NSEError, parse_nse, reference
+from .nse import REFERENCE_VERSION, NSEAccessError, NSEError, cached_reference, parse_nse, reference
 
-__all__ = ["parse_nse", "reference", "sync"]
+__all__ = ["check_candles", "parse_nse", "reference", "sync"]
+
+
+def check_candles(iso: str, folder):
+    """Probe each Dhan feed directly, without any exchange download or market writes."""
+    today = datetime.now(IST).date().isoformat()
+    if not "2024-07-08" <= iso < today or date.fromisoformat(iso).isoformat() != iso:
+        raise ValueError("Choose a completed trading date since 8 July 2024.")
+    ref = cached_reference(folder, iso)
+    catalog = Day(iso)
+    if ref:
+        for obj in ref["contracts"]:
+            catalog.add(Contract(**obj))
+    settings = Settings()
+    future, options, _ = catalog.listed(settings)
+    cutoff = catalog.cutoff(settings)
+    feeds = []
+
+    def sample(name, detail, fetch, *, rolling=False):
+        try:
+            rows = {
+                minute: bar
+                for day, minute, _, bar in observations(
+                    fetch(), derivative=name != "Index", rolling=rolling
+                )
+                if day == iso and minute <= cutoff
+            }
+        except (RateLimit, SessionError):
+            raise
+        except DataError as exc:
+            feeds.append(
+                {"feed": name, "status": "error", "minutes": None, "note": f"{detail} · {exc}"}
+            )
+            return {}
+        feeds.append({"feed": name, "status": "sample", "minutes": len(rows), "note": detail})
+        return rows
+
+    with Dhan() as client:
+        client.profile()
+        index = sample("Index", "NIFTY 50", lambda: client.history(INDEX, iso, iso))
+        if future:
+            detail = future.symbol
+            if future.expiry < today:
+                detail += " · expired, verify contract history separately"
+            sample("Futures", detail, lambda: client.history(future, iso, iso))
+        else:
+            feeds.append(
+                {
+                    "feed": "Futures",
+                    "status": "skipped",
+                    "minutes": None,
+                    "note": "Check NSE files for a dated contract ID.",
+                }
+            )
+        option = next(iter(options.values()), None)
+        series = option.series if option else "W"
+        for kind, label in (("CE", "Call"), ("PE", "Put")):
+            strikes = [s for k, s in options if k == kind]
+            if not option or option.expiry < today:
+                # Rolling requests only need the underlying ID. This lets us
+                # diagnose connectivity even when NSE archives are unavailable.
+                period = "weekly" if series == "W" else "monthly"
+                expiry = option.expiry if option else "expiry unverified"
+                detail = f"Rolling ATM · nearest {period} · {expiry}"
+                sample(label, detail, lambda k=kind: client.rolling(iso, series, k, 0), rolling=True)
+            elif index and strikes:
+                opening = index[min(index)][O]
+                strike = min(strikes, key=lambda s: (abs(s - opening), s))
+                contract = options[kind, strike]
+                sample(label, contract.symbol, lambda c=contract: client.history(c, iso, iso))
+            else:
+                feeds.append(
+                    {
+                        "feed": label,
+                        "status": "skipped",
+                        "minutes": None,
+                        "note": "An index price is needed to choose an active strike.",
+                    }
+                )
+    return {"date": iso, "feeds": feeds, "expected": cutoff + 1}
 
 
 def _fetch_day(client, day, ref, depth, progress, today, products):
@@ -124,7 +203,7 @@ def sync(market: Market, start: str, end: str, *, products, depth, resume, progr
     today = datetime.now(IST).date().isoformat()
     if first > last or end >= today or start < "2024-07-08" or (last - first).days > 1825:
         raise ValueError("Choose completed sessions since 8 July 2024, up to five years per sync.")
-    key = f"Dhan sync • {','.join(sorted(products))} • depth {depth}"
+    key = f"Dhan sync v{REFERENCE_VERSION} • {','.join(sorted(products))} • depth {depth}"
     stored = {d["date"]: d for d in market.overview() if start <= d["date"] <= end}
     complete = {iso for iso, d in stored.items() if key in d["notes"]} if resume else set()
     repairs = {}
@@ -140,6 +219,7 @@ def sync(market: Market, start: str, end: str, *, products, depth, resume, progr
             )
     done = gaps = blocked = 0
     offline_reason = ""
+    monthly_ticks = {}
     with Dhan() as client:
         client.profile()
         cursor = first
@@ -169,7 +249,9 @@ def sync(market: Market, start: str, end: str, *, products, depth, resume, progr
                     day.index[missing] = sessions[iso][missing]
                 day.notes = [n for n in day.notes if n.startswith("Dhan sync")]
                 try:
-                    ref = reference(iso, market.folder.parent / "reference", offline_reason)
+                    ref = reference(
+                        iso, market.folder.parent / "reference", offline_reason, monthly_ticks
+                    )
                     _fetch_day(
                         client,
                         day,

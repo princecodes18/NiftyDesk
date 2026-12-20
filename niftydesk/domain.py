@@ -158,7 +158,15 @@ class Day:
         """
         union = {kind: np.zeros(cutoff + 1, dtype=bool) for kind in KINDS}
         longest = dict.fromkeys(KINDS, 0)
+        # A later expiry can still have prices after a reference correction or
+        # a multi-expiry CSV import. It cannot fill gaps in the front contract.
+        future, options, _ = self.listed(Settings())
+        eligible = {"INDEX", *(option.key for option in options.values())}
+        if future:
+            eligible.add(future.key)
         for key, tape in self.bars.items():
+            if key not in eligible:
+                continue
             kind = self.contracts[key].kind
             priced = np.isfinite(tape[: cutoff + 1, C])
             if kind != "INDEX":

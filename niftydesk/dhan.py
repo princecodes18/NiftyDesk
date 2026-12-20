@@ -183,7 +183,10 @@ class Dhan:
                 "toDate": following(iso),
             },
         )
-        return (response.get("data") or {}).get(kind.lower()) or {}
+        data = response.get("data") or {}
+        if not isinstance(data, dict) or not isinstance(data.get(kind.lower()) or {}, dict):
+            raise DataError("Unexpected rolling option response from Dhan.")
+        return data.get(kind.lower()) or {}
 
 
 def observations(payload: dict, *, derivative: bool, rolling=False):

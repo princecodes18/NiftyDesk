@@ -38,7 +38,7 @@ If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The app
 
 ### If only the index has data
 
-Open **Market data → Local data → Retry missing derivatives**. Pick a saved trading date in **Through** and use **Check NSE files**. If your computer cannot download the dated contract files, choose **Import reference pack** and select a trusted NiftyDesk reference ZIP. Then click **Sync missing derivatives** and run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains how the lookup, price requests and training checks differ.
+Open **Market data → Local data → Retry missing derivatives**. Pick a saved date in **Through**. Use **Check NSE files** to verify the contracts and **Test Dhan candles** to check each feed. If the NSE download fails, **Import reference pack** accepts a current NiftyDesk pack or an original NSE F&O bhavcopy ZIP for a supported date. Choose **Sync missing derivatives**, check coverage, then run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains expiry-day corrections, skipped requests, empty responses and CSV fallback.
 
 ## Starting assumptions
 
