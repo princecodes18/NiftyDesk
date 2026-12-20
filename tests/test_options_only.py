@@ -143,6 +143,7 @@ def test_old_parquet_contract_ids_and_snapshot_preservation(tmp_path):
 def test_old_report_and_model_are_option_only_on_every_api_route(tmp_path):
     rt = Runtime(tmp_path)
     report = rt.report
+    report.pop("mode")  # Saved before the two backtest modes were introduced.
     opts = report["accounts"]["Options"]
     report["accounts"]["Futures"] = {"trades": [{"symbol": "NIFTY FUT"}]}
     report["settings"].update(LEGACY_LIMITS)
@@ -171,6 +172,7 @@ def test_old_report_and_model_are_option_only_on_every_api_route(tmp_path):
             assert "FUT" not in response.text and "Futures" not in response.text
             view = response.json()
             assert view["accounts"] == {"Options": opts}
+            assert view["mode"] == "strict"
             assert view["features"] == list(FEATURES)
             assert view["settings"] == Settings().model_dump()
         assert client.get("/api/state").json()["settings"] == Settings(daily_loss=8500).model_dump()

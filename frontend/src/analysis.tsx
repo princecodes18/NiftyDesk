@@ -4,21 +4,23 @@ import {
   allTrades,
   amount,
   api,
+  BacktestMode,
   buckets,
   byTime,
   colour,
   dateLabel,
   decimal,
   longSource,
+  modeLabel,
   num,
   PaperRun,
   pct,
   Tools,
   Trade,
 } from './types'
-import { MetricsTable, Empty, Issues, Notice, Stat, Title, TradeTable } from './common'
+import { MetricsTable, Empty, Issues, ModeBadge, Notice, Stat, Title, TradeTable } from './common'
 
-function csvExport(rows: Trade[], name: string) {
+function csvExport(rows: Trade[], name: string, mode?: BacktestMode | null) {
   const fields = [
     'date',
     'book',
@@ -48,11 +50,12 @@ function csvExport(rows: Trade[], name: string) {
     'sebi',
     'stamp',
     'gst',
+    'backtest_mode',
   ]
   const csv = [
     fields.join(','),
     ...rows.map((t) => {
-      const row: Record<string, unknown> = { ...t, ...t.charges }
+      const row: Record<string, unknown> = { ...t, ...t.charges, backtest_mode: mode }
       return fields.map((k) => '"' + String(row[k] ?? '').replace(/"/g, '""') + '"').join(',')
     }),
   ].join('\r\n')
@@ -63,7 +66,7 @@ function csvExport(rows: Trade[], name: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 2000)
 }
 
-export function Journal({ state, report: r, inspect, toast }: Tools) {
+export function Journal({ state, report: r, inspect, toast, go }: Tools) {
   const [scope, setScope] = useState('Model')
   const [runs, setRuns] = useState<PaperRun[]>([])
   const [page, setPage] = useState(0)
@@ -77,7 +80,13 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
     api<PaperRun[]>('paper-history')
       .then(setRuns)
       .catch((e) => toast(e.message, true))
-  }, [state.paper?.id, state.paper?.trades.length])
+  }, [state.paper?.id, state.paper?.trades.length, state.paper?.excluded?.length, state.paper?.status])
+  const paper = runs.find((x) => x.id === scope)
+  const metric =
+    scope === 'Model' ? r.accounts.Options.metrics : r.shadows[scope as keyof typeof r.shadows]?.metrics
+  const mode = paper ? paper.backtest_mode : r.mode
+  const excluded = metric?.excluded ?? paper?.excluded ?? []
+  const suspended = !!metric?.unresolved?.length || paper?.status === 'incomplete'
   const data = useMemo(() => {
     if (scope === 'Model') return allTrades(r)
     if (scope in r.shadows) return [...r.shadows[scope as keyof typeof r.shadows].trades].sort(byTime)
@@ -112,7 +121,7 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
         <button
           className="btn primary"
           disabled={!filtered.length}
-          onClick={() => csvExport(filtered, scope === 'Model' ? r.source : 'simulation')}
+          onClick={() => csvExport(filtered, scope === 'Model' ? r.source : 'simulation', mode)}
         >
           <Download />
           Export CSV
@@ -130,16 +139,20 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
                 reset()
               }}
             >
-              <option value="Model">Backtest · {longSource(r.source)}</option>
+              <option value="Model">
+                Backtest · {longSource(r.source)} · {modeLabel(r.mode)}
+              </option>
               {buckets.map((b) => (
                 <option key={b} value={b}>
-                  Standalone {b} · {longSource(r.source)}
+                  Standalone {b} · {longSource(r.source)} · {modeLabel(r.mode)}
                 </option>
               ))}
               {runs.map((run) => (
                 <option key={run.id} value={run.id}>
-                  {run.mode === 'stream' ? 'Dhan paper' : 'Replay'} · {dateLabel(run.date)} ·{' '}
-                  {longSource(run.source)} · {run.id.slice(0, 5)}
+                  {run.mode === 'stream'
+                    ? 'Dhan paper'
+                    : modeLabel(run.backtest_mode ?? 'strict') + ' replay'}{' '}
+                  · {dateLabel(run.date)} · {longSource(run.source)} · {run.id.slice(0, 5)}
                 </option>
               ))}
             </select>
@@ -148,6 +161,22 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
             Clear filters
           </button>
         </div>
+        {(suspended || excluded.length > 0) && (
+          <Notice warn>
+            This journal and its CSV include only closed trades.{' '}
+            {suspended
+              ? 'This simulation is incomplete. '
+              : num(excluded.length) +
+                (excluded.length === 1 ? ' trade excluded. ' : ' trades excluded. ')}
+            {paper ? (
+              excluded.map((gap) => gap.symbol + ' at ' + gap.gap_time + ' IST.').join(' ')
+            ) : (
+              <button className="text-link" onClick={() => go('Backtest')}>
+                View price gaps in Backtest <ArrowRight size={14} />
+              </button>
+            )}
+          </Notice>
+        )}
         <div className="filters">
           <label className="search">
             <Search size={16} />
@@ -295,20 +324,21 @@ export function Options({ report: r, go, inspect }: Tools) {
         title="Options analysis"
         sub={
           <>
-            {dateLabel(r.test_start)} – {dateLabel(r.test_end)} <i /> Long calls and puts
+            {dateLabel(r.test_start)} – {dateLabel(r.test_end)} <i /> Long calls and puts{' '}
+            <ModeBadge mode={r.mode} />
           </>
         }
       >
         <button
           className="btn secondary"
           disabled={!rows.length}
-          onClick={() => csvExport(rows, compare ? 'standalone-options' : 'options')}
+          onClick={() => csvExport(rows, compare ? 'standalone-options' : 'options', r.mode)}
         >
           <Download />
           Export CSV
         </button>
       </Title>
-      <Issues report={r} />
+      {!compare && <Issues report={r} />}
       <section className="card stack">
         <div className="between wrap">
           <div className="segments big">
@@ -352,9 +382,16 @@ export function Options({ report: r, go, inspect }: Tools) {
           At least one standalone test stopped with missing prices. Compare only complete runs.
         </Notice>
       )}
+      {compare && buckets.some((b) => !!r.shadows[b].metrics.excluded?.length) && (
+        <Notice warn>
+          Standalone results use closed trades only. Exclusions across all sessions are shown for each
+          test. Review Price gaps in Backtest before comparing results.
+        </Notice>
+      )}
       <div className="grid three">
         {buckets.map((b) => {
           const s = summarize(rows.filter((t) => t.bucket === b))
+          const metric = r.shadows[b].metrics
           return (
             <section className="card m-card" key={b}>
               <div className="row">
@@ -363,6 +400,10 @@ export function Options({ report: r, go, inspect }: Tools) {
                   {b === 'ATM' ? 'At the money' : b === 'ITM' ? 'In the money' : 'Out of the money'}
                 </h3>
               </div>
+              {compare && !!metric.excluded?.length && (
+                <small>{num(metric.excluded.length)} excluded in this test</small>
+              )}
+              {compare && !!metric.unresolved?.length && <small>Trading stopped at a price gap</small>}
               <strong className={'bucket-total ' + colour(s.net)}>
                 {s.n ? amount(s.net, true, true) : '—'}
               </strong>

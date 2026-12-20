@@ -4,11 +4,13 @@ import csv
 import io
 import time
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from niftydesk.app import create_app
-from niftydesk.domain import Settings
+from niftydesk.demo import dates, synthetic_day
+from niftydesk.domain import Settings, clock, minute_of
 from niftydesk.market import CSV_COLUMNS
 from niftydesk.runtime import Runtime
 
@@ -98,8 +100,9 @@ def test_settings_and_research_jobs_persist(tmp_path, client):
     assert wait_job(client)["status"] == "complete"
     report = client.get("/api/report").json()
     assert report["settings"] == settings.model_dump() and not report["full"]
+    assert report["mode"] == "strict"
     runs = client.get("/api/runs").json()
-    assert len(runs) == 2
+    assert len(runs) == 2 and all(run["mode"] == "strict" for run in runs)
     selected = Runtime(tmp_path)
     assert selected.settings == settings and selected.current == runs[0]["id"]
     assert client.post("/api/select", json={"id": "demo"}).status_code == 200
@@ -132,3 +135,102 @@ def test_async_import_and_cancel(client, tmp_path):
     assert client.post("/api/cancel").status_code == 200
     assert wait_job(client)["status"] == "cancelled"
     assert client.get("/api/state").json()["run_id"] == "demo"
+
+
+def test_backtest_modes_on_the_same_missing_candle_and_frozen_replay(tmp_path, client):
+    """Remove one real fill-path candle in a deterministic synthetic market import."""
+    rt = client.app.state.runtime
+    sessions = list(dates())[:12]
+    rt.market.save(synthetic_day(iso) for iso in sessions)
+    params = {"source": "market", "start": sessions[0], "end": sessions[-1], "settings": {}}
+    assert client.post("/api/research", json={**params, "mode": "ignore"}).status_code == 422
+    assert client.post("/api/settings", json={"mode": "exploratory"}).status_code == 422
+
+    def simulate(**extra):
+        client.post("/api/research", json={**params, **extra}).raise_for_status()
+        job = wait_job(client)
+        assert job["status"] == "complete", job
+        return rt.current, client.get("/api/report").json()
+
+    _, control = simulate()
+    assert control["mode"] == "strict" and not control["full"]
+    assert not list(csv.DictReader(client.get("/api/gaps.csv").text.splitlines()))
+    trade = next(
+        t for t in control["accounts"]["Options"]["trades"] if t["exit_time"] > t["entry_time"]
+    )
+    iso = trade["date"]
+    minute = minute_of(trade["entry_time"]) + 1
+    day = rt.market.get(iso)
+    day.bars[trade["contract"]][minute] = np.nan
+    rt.market.save([day])
+
+    strict_id, strict = simulate()
+    explore_id, explore = simulate(mode="exploratory")
+    assert strict["folds"] == explore["folds"] == control["folds"]
+    assert strict["coverage"] == explore["coverage"]
+    assert not explore["full"] and explore["mode"] == "exploratory"
+    a, b = (r["accounts"]["Options"] for r in (strict, explore))
+    (gap,) = b["metrics"]["excluded"]
+    assert gap["gap_time"] == clock(minute) and gap["contract"] == trade["contract"]
+    assert not gap["holdout"] and b["holdout"] is None
+    assert a["metrics"]["unresolved"] == [gap] and not b["metrics"]["unresolved"]
+    assert a["trades"] == b["trades"][: len(a["trades"])]
+    assert any(t["date"] > iso for t in b["trades"])
+    assert not any(t["date"] == iso and t["entry_time"] >= gap["time"] for t in b["trades"])
+    for matrix in ("replay.npz", "forward.npz"):
+        with np.load(rt.folder(strict_id) / matrix) as x, np.load(rt.folder(explore_id) / matrix) as y:
+            np.testing.assert_array_equal(x["Options"], y["Options"])
+
+    runs = client.get("/api/runs").json()
+    assert runs[0]["mode"] == "exploratory" and runs[0]["excluded"] == 1
+    assert runs[1]["mode"] == "strict" and runs[1]["suspended"]
+    assert client.get("/api/gaps.csv", params={"run_id": strict_id}).status_code == 400
+    response = client.get("/api/gaps.csv", params={"run_id": explore_id})
+    assert "nifty-exploratory-gaps.csv" in response.headers["content-disposition"]
+    rows = list(csv.DictReader(response.text.splitlines()))
+    (ml,) = [row for row in rows if row["simulation"] == "ML model"]
+    assert ml["backtest_mode"] == "exploratory" and ml["status"] == "excluded"
+    assert ml["symbol"] == gap["symbol"] and ml["entry_time"] == gap["time"]
+    assert ml["gap_time"] == clock(minute) and ml["reason"] == "Missing candle"
+    assert {"net", "fees", "exit"}.isdisjoint(ml)
+    journal = list(csv.DictReader(client.get("/api/trades.csv").text.splitlines()))
+    assert all(t["backtest_mode"] == "exploratory" for t in journal)
+    assert len(journal) == b["metrics"]["trades"]
+    assert round(sum(float(t["net"]) for t in journal), 2) == b["metrics"]["net"]
+    client.post("/api/select", json={"id": strict_id}).raise_for_status()
+    strict_rows = list(csv.DictReader(client.get("/api/gaps.csv").text.splitlines()))
+    assert all(row["status"] == "unresolved" for row in strict_rows)
+    assert strict_rows[0]["backtest_mode"] == "strict"
+    client.post("/api/select", json={"id": explore_id}).raise_for_status()
+
+    # Repair the imported session. The selected report and its frozen replay keep the old gap.
+    rt.market.save([synthetic_day(iso)])
+    saved = Runtime(tmp_path)
+    try:
+        assert saved.current == explore_id and saved.report == explore
+        saved.start_replay(iso, 1, True)
+        for _ in range(saved.session["cutoff"] + 1):
+            saved.engine.step()
+        assert saved.session["status"] == "finished"
+        assert saved.session["excluded"] == [{k: v for k, v in gap.items() if k != "holdout"}]
+        assert saved.session["books"]["Options"]["blocked"]
+        assert saved.engine.view()["books"]["Options"]["balance"] == next(
+            d["equity"] for d in b["curve"] if d["date"] == iso
+        )
+        saved.persist_session()
+        previous = client.get("/api/paper-history").json()[0]
+        assert (
+            previous["backtest_mode"] == "exploratory"
+            and previous["excluded"] == saved.session["excluded"]
+        )
+        saved.start_replay(iso, 1, False)
+        assert saved.session["backtest_mode"] == "strict"
+        for _ in range(saved.session["cutoff"] + 1):
+            saved.engine.step()
+        assert saved.session["status"] == "incomplete" and not saved.session.get("excluded")
+        assert (
+            saved.session["books"]["Options"]["order"]
+            and saved.session["books"]["Options"]["mark"] is None
+        )
+    finally:
+        saved.stop()

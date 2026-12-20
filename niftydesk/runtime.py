@@ -17,7 +17,7 @@ from pathlib import Path
 from . import demo, feed, legacy
 from .backtest import Models, run_research
 from .dhan import DataError, SessionError, configured
-from .domain import IST, Day, Settings, minute_of
+from .domain import IST, BacktestMode, Day, Settings, minute_of
 from .history import sync
 from .market import Market, read_parquet, write_parquet
 from .paper import Paper, initial, paper_view
@@ -136,6 +136,8 @@ class Runtime:
                 "source": s["source"],
                 "trades": s["trades"],
                 "status": s["status"],
+                "backtest_mode": s.get("backtest_mode", "strict") if s["mode"] == "replay" else None,
+                "excluded": s.get("excluded", []),
             }
             for s in (legacy.paper(json.loads(row[0])) for row in rows)
         ]
@@ -168,10 +170,12 @@ class Runtime:
     def list_runs(self):
         with closing(self.db()) as db:
             items = [
-                json.loads(row[0])
+                {"mode": "strict", **json.loads(row[0])}
                 for row in db.execute("SELECT metadata FROM runs ORDER BY rowid DESC")
             ]
-        items.append({"id": "demo", "source": "demo", "start": demo.START, "end": demo.END})
+        items.append(
+            {"id": "demo", "source": "demo", "start": demo.START, "end": demo.END, "mode": "strict"}
+        )
         return items
 
     def select(self, run_id):
@@ -251,7 +255,7 @@ class Runtime:
     def sync_job(self, params):
         return self._begin("sync", lambda: sync(self.market, progress=self._progress, **params))
 
-    def research(self, source, start, end, cfg):
+    def research(self, source, start, end, cfg, *, mode: BacktestMode = "strict"):
         if start >= end:
             raise ValueError("Select an end date after the start date.")
         if source == "demo" and (start < demo.START or end > demo.END):
@@ -276,6 +280,7 @@ class Runtime:
                     cfg,
                     source=source,
                     count=len(sessions),
+                    mode=mode,
                     output=target,
                     progress=self._progress,
                 )
@@ -289,12 +294,27 @@ class Runtime:
                             write_parquet(self.market.get(d), replay / f"{d}.parquet")
                 with gzip.open(target / "report.json.gz", "wt", encoding="utf-8") as f:
                     json.dump(report, f, separators=(",", ":"), allow_nan=False)
-                meta = {"id": run_id, "source": source, "start": start, "end": end}
+                summary = report["accounts"]["Options"]["metrics"]
+                meta = {
+                    "id": run_id,
+                    "source": source,
+                    "start": start,
+                    "end": end,
+                    "mode": mode,
+                    "excluded": len(summary["excluded"]),
+                    "suspended": bool(summary["unresolved"]),
+                }
                 with self.lock, closing(self.db()) as db, db:
                     db.execute("INSERT INTO runs VALUES(?,?)", (run_id, json.dumps(meta)))
                     db.execute("INSERT OR REPLACE INTO kv VALUES('current',?)", (json.dumps(run_id),))
                     self.current, self.report = run_id, report
-                return f"Backtest complete · {len(sessions)} sessions."
+                if meta["suspended"]:
+                    return f"{mode.title()} backtest saved · Trading stopped at an unpriced position."
+                message = f"Backtest complete · {mode.title()} · {len(sessions)} sessions."
+                if n := meta["excluded"]:
+                    label = "trade" if n == 1 else "trades"
+                    message += f" Excluded {n} model {label} with price gaps."
+                return message
             except Exception:
                 shutil.rmtree(target, ignore_errors=True)
                 raise
@@ -342,7 +362,9 @@ class Runtime:
                 before = [x for x in account["curve"] if x["date"] < iso]
                 balances["Options"] = before[-1]["equity"] if before else cfg.capital
             state = initial(session, cfg, "replay", report["source"], self.current, speed, balances)
-            if use_report and any(u["date"] < iso for u in account["metrics"]["unresolved"]):
+            # Only a replay using its saved assumptions inherits the historical gap mode.
+            state["backtest_mode"] = report["mode"] if use_report else "strict"
+            if use_report and any(u["date"] < iso for u in account["metrics"].get("unresolved", [])):
                 state["books"]["Options"]["blocked"] = True
                 state["message"] = "Options suspended due to an earlier unresolved position."
             state.update(id=uuid.uuid4().hex, status="playing", use_report=use_report)

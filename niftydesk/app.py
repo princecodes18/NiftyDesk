@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from .dhan import DataError, Dhan
-from .domain import Settings, Strict
+from .domain import BUCKETS, BacktestMode, Settings, Strict
 from .history import check_candles
 from .market import CSV_COLUMNS
 from .nse import PACK_LIMIT, import_pack
@@ -34,6 +34,7 @@ class ResearchRequest(Strict):
     start: date
     end: date
     settings: Settings
+    mode: BacktestMode = "strict"
 
 
 class Select(Strict):
@@ -170,7 +171,11 @@ def create_app(root: Path | None = None):
         rt = app.state.runtime
         report = rt.report
         if scope == "paper":
-            trades = [t for item in rt.paper_history() for t in item["trades"]]
+            trades = [
+                {**t, "backtest_mode": item["backtest_mode"]}
+                for item in rt.paper_history()
+                for t in item["trades"]
+            ]
         elif scope == "model":
             trades = report["accounts"]["Options"]["trades"]
         else:
@@ -202,13 +207,75 @@ def create_app(root: Path | None = None):
             "gst",
             "stt",
             "stamp",
+            "holdout",
+            "backtest_mode",
         ]
         rows = [fields]
         for t in sorted(trades, key=lambda x: (x["date"], x["entry_time"])):
             if book in ("all", t["book"]):
-                row = {**t, **t["charges"]}
+                row = {
+                    **t,
+                    **t["charges"],
+                    "backtest_mode": t.get("backtest_mode", report["mode"]),
+                }
                 rows.append([row.get(k) for k in fields])
         return csv_download(rows, "nifty-trades.csv")
+
+    @app.get("/api/gaps.csv")
+    def gaps(run_id: str | None = None):
+        """One row per unpriced position in each simulation. No fabricated exit or P&L."""
+        rt = app.state.runtime
+        with rt.lock:
+            if run_id is not None and run_id != rt.current:
+                raise ValueError("The selected report changed. Refresh before exporting.")
+            report = rt.report
+        account = report["accounts"]["Options"]
+        simulations = {
+            "ML model": account["metrics"],
+            "Double slippage": account["stress"],
+            "Momentum": account["momentum"],
+            **{b: report["shadows"][b]["metrics"] for b in BUCKETS},
+        }
+        fields = [
+            "backtest_mode",
+            "simulation",
+            "status",
+            "date",
+            "entry_time",
+            "gap_time",
+            "symbol",
+            "kind",
+            "expiry",
+            "strike",
+            "series",
+            "bucket",
+            "qty",
+            "lot",
+            "entry",
+            "stop",
+            "risk",
+            "holdout",
+            "reason",
+        ]
+        rows = []
+        for label, summary in simulations.items():
+            for status in ("unresolved", "excluded"):
+                for gap in summary.get(status, []):
+                    rows.append(
+                        {
+                            **gap,
+                            "backtest_mode": report["mode"],
+                            "simulation": label,
+                            "status": status,
+                            "entry_time": gap["time"],
+                            "holdout": report["full"] and gap["date"] >= report["replay_start"],
+                        }
+                    )
+        rows.sort(key=lambda row: (row["date"], row["entry_time"]))
+        return csv_download(
+            [fields, *([row.get(key) for key in fields] for row in rows)],
+            f"nifty-{report['mode']}-gaps.csv",
+        )
 
     @app.post("/api/settings")
     def settings(params: Settings):
@@ -219,7 +286,11 @@ def create_app(root: Path | None = None):
     @app.post("/api/research")
     def research(params: ResearchRequest):
         return app.state.runtime.research(
-            params.source, params.start.isoformat(), params.end.isoformat(), params.settings
+            params.source,
+            params.start.isoformat(),
+            params.end.isoformat(),
+            params.settings,
+            mode=params.mode,
         )
 
     @app.post("/api/check")

@@ -287,6 +287,9 @@ export function Equity({ report }: { report: Report }) {
           Options equity
         </span>
         {!!a.metrics.unresolved?.length && <small>Completed sessions only</small>}
+        {!!a.metrics.excluded?.length && (
+          <small>Closed trades only · {a.metrics.excluded.length} excluded</small>
+        )}
       </div>
       {a.trained && curve.length ? (
         <LineChart x={x} series={plotted} tall={expanded} anchor={report.settings.capital} />

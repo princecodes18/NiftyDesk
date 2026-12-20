@@ -1,6 +1,17 @@
 import { useEffect, useId, useRef, useState, ReactNode } from 'react'
 import { Activity, AlertCircle, ArrowRight, Layers3, MoveDownRight, MoveUpRight, X } from 'lucide-react'
-import { amount, colour, dateLabel, num, price, Trade, Tools, Report } from './types'
+import {
+  amount,
+  BacktestMode,
+  modeLabel,
+  colour,
+  dateLabel,
+  num,
+  price,
+  Trade,
+  Tools,
+  Report,
+} from './types'
 
 export function Modal({
   title,
@@ -81,13 +92,30 @@ export function Notice({ children, warn = false }: { children: ReactNode; warn?:
     </div>
   )
 }
+export function ModeBadge({ mode }: { mode: BacktestMode }) {
+  return (
+    <span className={'chip ' + (mode === 'exploratory' ? 'amber' : 'green')}>
+      {modeLabel(mode)} mode
+    </span>
+  )
+}
 export function Issues({ report: r }: { report: Report }) {
   const issues: string[] = []
   const a = r.accounts.Options
   const unresolved = a.metrics.unresolved?.[0]
+  const excluded = a.metrics.excluded?.length ?? 0
+  if (excluded) {
+    issues.push(
+      'Exploratory mode excluded ' +
+        num(excluded) +
+        (excluded === 1 ? ' model trade' : ' model trades') +
+        ' and skipped the rest of each affected session. Results use closed trades only and may be biased. Review Price gaps in Backtest.',
+    )
+  }
   if (unresolved) {
     issues.push(
-      'Options trading stopped after entry in ' +
+      modeLabel(r.mode) +
+        ' mode stopped options trading after entry in ' +
         unresolved.symbol +
         ' at ' +
         unresolved.time +
@@ -97,7 +125,10 @@ export function Issues({ report: r }: { report: Report }) {
         (unresolved.gap_time
           ? 'No tradable candle at ' + unresolved.gap_time + ' IST. '
           : 'A price gap prevents a verified exit. ') +
-        'Results are incomplete. Check this strike’s price and volume, then rerun the backtest.',
+        'Results are incomplete. Check this strike’s price and volume, then rerun the backtest.' +
+        (r.mode === 'strict' && unresolved.gap_time
+          ? ' To continue past a gap, run a new backtest in Exploratory mode.'
+          : ''),
     )
   } else if (!a.trained) {
     const samples = r.folds.at(-1)?.samples.Options ?? 0
@@ -149,9 +180,7 @@ export function Issues({ report: r }: { report: Report }) {
         ' sessions. Check session coverage in Backtest.',
     )
   if (!r.full)
-    issues.push(
-      'Exploratory run. A separate holdout requires about 24 months of regularly populated history.',
-    )
+    issues.push('No separate holdout. It requires about 24 months of regularly populated history.')
   return issues.length ? <Notice warn>{issues.join(' ')}</Notice> : null
 }
 export function OptionIcon({ kind }: { kind?: Trade['kind'] }) {

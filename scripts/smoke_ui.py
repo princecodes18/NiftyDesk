@@ -62,6 +62,9 @@ def exercise(page, url, exports):
     download.value.save_as(path)
     exported = path.read_text().splitlines()
     assert len(exported) > 5 and all(' CE"' in row for row in exported[1:])
+    assert exported[0].endswith("backtest_mode") and all(
+        row.endswith('"strict"') for row in exported[1:]
+    )
 
     nav("Risk")
     expect(page.get_by_label("Options stop", exact=True)).to_have_value("20")
@@ -98,14 +101,27 @@ def exercise(page, url, exports):
     expect(page.get_by_text("No open position", exact=True)).to_have_count(1)
 
     nav("Backtest")
+    strict = page.get_by_role("radio", name="Strict", exact=True)
+    explore = page.get_by_role("radio", name="Exploratory", exact=True)
+    expect(strict).to_be_checked()
+    explore.check()
+    expect(explore).to_be_checked()
+    expect(page.get_by_text("Strict mode", exact=True)).to_be_visible()
+    expect(page.get_by_text("Run a new backtest to see Exploratory results.")).to_be_visible()
     page.get_by_label("Start date", exact=True).fill("2026-10-01")
     btn("Run backtest").click()
     expect(page.locator(".job")).to_contain_text("Backtest complete", timeout=60000)
-    expect(page.locator(".notice.warn").first).to_be_visible()
+    expect(page.locator(".notice.warn").first).to_contain_text("No separate holdout")
+    expect(page.get_by_text("Exploratory mode", exact=True)).to_be_visible()
+    expect(page.locator(".gap-audit")).to_have_count(0)
+    page.reload()
+    expect(explore).to_be_checked()
     btn("Saved runs").click()
+    expect(page.locator("dialog .run-choice").first).to_contain_text("Exploratory")
     page.get_by_text("Synthetic demo · Included run", exact=True).click()
     expect(page.locator("dialog")).to_have_count(0)
     expect(page.get_by_text("Holdout", exact=True)).to_be_visible()
+    expect(strict).to_be_checked()
     for width in [360, 390, 768, 1024, 1440]:
         page.set_viewport_size({"width": width, "height": 890})
         for name in ["Overview", "Signals", "Backtest", "Options", "Risk", "Journal"]:
@@ -117,7 +133,7 @@ def exercise(page, url, exports):
     assert not errors, errors
     print(
         "Dashboard smoke passed. All six views, five viewport sizes, trade details, filtered CSV, "
-        "limits, data import, paper controls, a new backtest and switching reports."
+        "limits, data import, paper controls, both backtest modes and switching reports."
     )
 
 

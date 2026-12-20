@@ -31,7 +31,16 @@ The first inspection of a frozen evaluation is more informative than repeatedly 
 
 ## Simulated execution
 
-**Historical and replay.** Enter at the next one-minute open when a positive-volume candle exists. Round against the trader to the contract tick, then add adverse slippage. Check the low of each held minute against the premium stop. If the next open has gapped past it, use that worse price. A missing index minute forces an exit decision on the next minute. A missing price or zero volume while holding suspends the account and marks the result incomplete. No last-price or index substitution is used. For a suspended run the journal shows closed trades, the curve ends at the last complete session and the warning identifies the held strike. New runs also show the first unpriced minute. If trading stopped before the holdout, the dashboard marks it unevaluated.
+**Historical execution.** Enter at the next one-minute open when a positive-volume candle exists. A missing executable open rejects that entry in both modes. Rank strikes before looking at the fill or any later candle. A failed fill never causes a switch to another strike. Round against the trader to the contract tick, then add adverse slippage. Check the low of each held minute against the premium stop. If the next open has gapped past it, use that worse price. A missing index minute forces an exit decision on the next minute.
+
+**Missing prices after entry.** Check every required option candle through the scheduled exit. A missing candle or zero volume leaves the exit unverified. A later quote cannot prove the stop was never hit. Record the actual simulated entry, planned risk, contract and first unpriced minute without assigning an exit.
+
+- **Strict** is the default. Suspend the affected simulation for the remainder of the study. Its journal retains closed trades and the chart ends at the last complete session. A suspension before the holdout leaves it unevaluated.
+- **Exploratory** excludes only the unpriced trade from the figures. Skip the remainder of that session. Keep earlier closed trades and their charges. The next session starts from the last closed balance with a fresh daily limit. The excluded trade has no assumed return or fees. Unknown exits for other reasons still suspend the simulation.
+- Each model, benchmark and standalone strike test applies the policy independently. The Price gaps CSV has one row per affected simulation and entry. A holdout entry appears only once. The holdout summary counts only gaps in that window, though earlier exclusions can affect its starting balance. The same historical features, fully priced targets and evaluation dates are used in both modes.
+- **Session replay** uses the saved mode with the original balance and settings. A fresh account uses Strict mode. Neither choice changes how the streaming paper feed handles an outstanding exit.
+
+To select the mode via the local API, use a top-level `mode` field of `"strict"` or `"exploratory"` in `POST /api/research`. Omitting it selects Strict. `GET /api/gaps.csv` exports the selected report's unresolved and excluded entries. An optional `run_id` query parameter checks that the intended report is still selected. `GET /api/trades.csv` exports closed trades, with the backtest mode recorded for backtests and replays.
 
 **Streaming.** Use a fresh ask to buy or a fresh bid to sell. The opposite quote marks the open position. Displayed quantity limits whole lots. Reject an entry when the spread itself crosses the stop. There is no extra historical candle slippage on top of streamed bid and ask. Stale, crossed and insufficient quotes cannot fill. A delayed signal is skipped after the first five seconds of the decision minute. A fresh exit quote after an interruption may produce a large loss. A pending fill without liquidity by the end of the paper session remains incomplete. The app stops waiting for quotes at 15:25 IST.
 
@@ -61,7 +70,7 @@ The default executed-order brokerage is ₹20 per side. SEBI turnover is 0.0001%
 | Win rate | Fraction of closed trades with positive net P&L. |
 | Expectancy | Average realized net P&L per trade. |
 | Maximum drawdown | Largest percentage decline from an earlier peak of closed-trade equity, including the opening balance. Intratrade losses can be larger. |
-| Sharpe ratio | Mean daily net return divided by sample standard deviation, annualized by the square root of 252 with zero risk-free rate. Includes zero-trade days in the evaluation data. |
+| Sharpe ratio | Mean daily net return divided by sample standard deviation, annualized by the square root of 252 with zero risk-free rate. Includes zero-trade days. Suppressed for a period with any unresolved or excluded trades. |
 | Holdout | Final frozen evaluation only. This row uses the account balance at that window's start. |
 
-Undefined ratios use a dash. When data are missing, incomplete results should not be interpreted as complete performance. Standalone option filters summarize closed trades in the chosen subset and are not additional funded accounts.
+Undefined ratios use a dash. Excluding an unpriced trade can hide a loss or a gain, change later position sizes and bias drawdown. Repair gaps and rerun Strict before relying on performance. Standalone option filters summarize closed trades in the chosen subset and are not additional funded accounts.

@@ -39,6 +39,8 @@ def coverage(row):
 
 def report(data):
     """Project a just-decoded report. Keep its original options results and calendar."""
+    # Backtests saved before gap modes always suspended the affected simulation.
+    data.setdefault("mode", "strict")
     data["settings"] = settings(data["settings"])
     data["accounts"] = {"Options": data["accounts"]["Options"]}
     for fold in data["folds"]:

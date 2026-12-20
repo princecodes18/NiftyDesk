@@ -70,6 +70,7 @@ def build(target: Path):
             raise ValueError("The demonstration replay must contain only the options training data.")
     if (
         report["source"] != "demo"
+        or report.get("mode") != "strict"
         or not report["full"]
         or set(report["accounts"]) != {"Options"}
         or any(set(fold["samples"]) != {"Options"} for fold in report["folds"])

@@ -960,6 +960,69 @@ input[type='checkbox'] {
 .field-unit input::-webkit-inner-spin-button {
   display: none;
 }
+.mode-choice {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.mode-choice legend {
+  padding: 0 0 7px;
+  color: var(--sub);
+  font-size: 13px;
+  font-weight: 560;
+}
+.mode-choice > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.mode-choice label {
+  cursor: pointer;
+  border-radius: 10px;
+  border: 1px solid #dbe0e9;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  font-weight: 430;
+}
+.mode-choice input {
+  margin: 3px 0 0;
+  min-height: 0;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--green);
+}
+.mode-choice b {
+  font-size: 14px;
+  display: block;
+  margin-bottom: 3px;
+}
+.mode-choice label:hover {
+  border-color: #68ab9e;
+}
+.mode-choice label:has(:checked) {
+  border-color: var(--green);
+  background: #f1faf7;
+}
+.mode-choice :checked + span b {
+  color: var(--green);
+}
+.gap-audit small {
+  display: block;
+  margin-top: 3px;
+}
+.gap-audit :is(td, th) {
+  padding-inline: 11px;
+}
+.gap-audit :is(td, th):nth-child(3),
+.gap-audit :is(td, th):nth-child(4) {
+  text-align: center;
+}
 .replay-form {
   align-items: flex-end;
   gap: 14px;
@@ -1435,6 +1498,13 @@ summary.between b:after {
   }
 }
 @media (max-width: 800px) {
+  .mode-choice > div {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .mode-choice label {
+    padding: 10px 12px;
+  }
   .grid.two,
   .grid.split,
   .grid.three {
@@ -1739,6 +1809,56 @@ summary.between b:after {
   display: none;
 }
 @media (max-width: 800px) {
+  .gap-audit .log {
+    max-height: 470px;
+  }
+  .gap-audit table,
+  .gap-audit tbody {
+    display: block;
+    white-space: normal;
+  }
+  .gap-audit thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .gap-audit tr {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr 1.15fr;
+    gap: 10px 6px;
+    padding: 14px 0;
+    border-top: 1px solid var(--hair);
+  }
+  .gap-audit tr td:nth-child(n) {
+    padding: 0;
+    border: 0;
+    text-align: left;
+    font-size: 12px;
+  }
+  .gap-audit td:first-child {
+    grid-column: span 2;
+  }
+  .gap-audit tr td:last-child {
+    grid-column: 3;
+    grid-row: 1;
+    text-align: right;
+  }
+  .gap-audit td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 11px;
+    margin-bottom: 2px;
+    display: block;
+  }
+  .gap-audit tr td:nth-child(8) {
+    grid-column: span 3;
+  }
+  .gap-audit td:nth-child(8)::before {
+    display: inline;
+    margin-right: 8px;
+  }
   .trade-table tr > *:not(:first-child):not(:nth-last-child(3)):not(:last-child) {
     display: none;
   }

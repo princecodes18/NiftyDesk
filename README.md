@@ -41,8 +41,21 @@ The app keeps your options balance, limits, saved runs, candles and journal entr
 1. Click the data badge in the header, or **Backtest → Market data**. Use **CSV import** for your one-minute index and exact contract files. The [data guide](docs/DATA.md) lists the columns and explains how to fill gaps.
 2. For Dhan, start with `--dhan`. Both prompts are hidden. In **Market data → Dhan API**, verify access, then sync a few prior trading days before requesting a long period. An active Data API subscription is required. **Verify access** checks authentication. The data requests check actual coverage.
 3. Check **Local data → Warnings only**. Dhan documents intraday history for active instruments. Its separate expired options feed uses rolling strikes. A held option can move outside the downloaded strike range. Check that exact strike and expiry throughout the trade. Use a wider download range or import verified one-minute candles for missing contracts.
-4. In **Backtest**, select **Local market data**, choose dates, review settings, then **Run backtest**. Target two years of complete sessions. Shorter samples are labelled exploratory. Review the holdout, double-slippage comparison and coverage before interpreting performance. A successful run alone does not establish an edge.
+4. In **Backtest**, choose a mode, select **Local market data**, check the dates and settings, then click **Run backtest**. Aim for two years of complete sessions to get a separate holdout. Review the holdout, double-slippage comparison and coverage before interpreting performance. A successful run alone does not establish an edge.
 5. For streaming **paper** trades, select a trained market-data run in **Saved runs**. Use **Signals → Dhan feed → Connect paper feed** during a regular NSE weekday session. The app refuses the built-in synthetic model. Keep the local server awake and connected. A disconnected stream has no executable prices.
+
+### If a trade stops at a missing candle
+
+Open **Backtest → Saved runs** and select the original study. Check the dates, source and risk settings. Select **Exploratory** and click **Run backtest** to continue through the rest of your history. You can reuse the saved candles. The original report remains available.
+
+| Backtest mode | What happens when a held option has a missing or zero-volume minute |
+|---|---|
+| **Strict** (default) | The affected simulation stops at that minute. The open trade remains unresolved. Use this mode to check your data and validate a repaired history. |
+| **Exploratory** | The simulator records the unpriced entry separately, skips the rest of that day and resumes the next session with the balance from closed trades. |
+
+**Backtest → Price gaps** lists the affected contracts and times in IST. Select a simulation or use **Export all gaps** for the full CSV. The same gap can affect several independent simulations. **Journal → Export CSV** contains only closed trades. An excluded trade contributes no exit, fees, win, loss or breakeven. Its true outcome is unknown. Exclusions can bias both the return and drawdown.
+
+The mode only changes how a position with missing prices is handled after entry. Both modes use the same signals, training data and holdout rules. Saved replays inherit their report's mode. Fresh replays use Strict. Dhan streaming keeps its existing protections. See the [execution rules](docs/METHOD.md#simulated-execution) and [data repair steps](docs/DATA.md#repair-a-gap-in-a-held-option).
 
 ### If only the index has data
 
@@ -69,7 +82,7 @@ Loss limits are fixed rupee amounts. At the starting balance they are 1% and 2%.
 
 - The default `data/` directory contains SQLite state, Parquet candles, saved reports and frozen replay data. Set `NIFTYDESK_HOME` to an absolute private folder before starting to use another location. Back up the entire directory with the server stopped. Use one server per data directory.
 - Replay restarts paused. Streaming restarts disconnected, with entries paused and open positions queued for exit. Same-day reconnection retains the prior model, settings, positions and loss locks, including after a replay. A new trading day carries the closed balance for the same market report and starting capital. A different report or capital starts a new series on the next day.
-- An unpriced exit stays unresolved. Affected results are incomplete. Inspect the journal and repair historical gaps before rerunning. An unpriced stream position locks the account in subsequent sessions of the same series.
+- Saved reports from before the mode selector open in Strict mode. Repair historical gaps and run a new backtest to verify the data. An unpriced stream position locks the account in subsequent sessions of the same series.
 - Dhan credentials are read from the private prompt or inherited `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` environment variables. They are not stored in the dashboard or its database. The application never asks for your PIN or TOTP. For a replacement token, restart with `--dhan`. A long sync can be resumed.
 - A simulation may also use your own synthetic CSV. The label **Local market data** identifies the import source. You are responsible for checking the origin and quality of your files.
 

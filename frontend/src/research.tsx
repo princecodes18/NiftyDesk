@@ -3,21 +3,25 @@ import { Database, Download, FlaskConical, FolderClock, Play, RefreshCw, Upload 
 import {
   amount,
   api,
+  BacktestMode,
+  buckets,
   colour,
   Coverage,
   dateLabel,
   decimal,
   longSource,
   Metric,
+  modeLabel,
   num,
   pct,
   prevDay,
+  Report,
   Run,
   Source,
   today,
   Tools,
 } from './types'
-import { MetricsTable, Empty, Issues, Modal, Notice, Stat, Title } from './common'
+import { MetricsTable, Empty, Issues, Modal, ModeBadge, Notice, Stat, Title } from './common'
 import { Limits } from './risk'
 
 const demoDates = ['2024-12-01', '2026-11-30']
@@ -512,6 +516,143 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
   )
 }
 
+function ModeChoice({
+  mode,
+  onChange,
+}: {
+  mode: BacktestMode
+  onChange: (mode: BacktestMode) => void
+}) {
+  const descriptions = {
+    strict: 'Stop the simulation if a candle is missing or has no volume while an option is open.',
+    exploratory:
+      'Exclude that trade, skip the rest of the day and resume next session from the last closed balance.',
+  }
+  return (
+    <fieldset className="mode-choice">
+      <legend>Backtest mode</legend>
+      <div>
+        {(['strict', 'exploratory'] as const).map((key) => (
+          <label key={key}>
+            <input
+              type="radio"
+              name="mode"
+              value={key}
+              checked={mode === key}
+              onChange={() => onChange(key)}
+              aria-label={modeLabel(key)}
+              aria-describedby={'mode-' + key}
+            />
+            <span>
+              <b>{modeLabel(key)}</b>
+              <span id={'mode-' + key}>{descriptions[key]}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
+function PriceGaps({ report: r, runId }: { report: Report; runId: string }) {
+  const a = r.accounts.Options
+  const simulations: Record<string, Metric> = {
+    'ML model': a.metrics,
+    'Double slippage': a.stress,
+    Momentum: a.momentum,
+    ...Object.fromEntries(buckets.map((key) => [key, r.shadows[key].metrics])),
+  }
+  // The holdout is a slice of the ML model. Show each entry only once per simulation.
+  const rows = Object.entries(simulations)
+    .flatMap(([name, metric]) => [
+      ...(metric.excluded ?? []).map((gap) => ({ name, gap, status: 'Excluded' })),
+      ...(metric.unresolved ?? []).map((gap) => ({ name, gap, status: 'Suspended' })),
+    ])
+    .sort((a, b) => (a.gap.date + a.gap.time).localeCompare(b.gap.date + b.gap.time))
+  const [filter, setFilter] = useState(rows.some((row) => row.name === 'ML model') ? 'ML model' : '')
+  if (!rows.length) return null
+  const visible = rows.filter(({ name }) => !filter || name === filter)
+  return (
+    <section className="card stack gap-audit" aria-label="Price gaps">
+      <div className="between wrap">
+        <h2>Price gaps</h2>
+        <div className="row wrap">
+          <select aria-label="Simulation" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">All simulations ({rows.length})</option>
+            {Object.keys(simulations).map((name) => {
+              const count = rows.filter((row) => row.name === name).length
+              return (
+                <option key={name} value={name} disabled={!count}>
+                  {name} ({count})
+                </option>
+              )
+            })}
+          </select>
+          <a
+            className="btn secondary"
+            href={'/api/gaps.csv?run_id=' + encodeURIComponent(runId)}
+            download
+          >
+            <Download />
+            Export all gaps
+          </a>
+        </div>
+      </div>
+      <div className="scroll log">
+        <table aria-label="Unpriced positions">
+          <thead>
+            <tr>
+              <th>Contract</th>
+              <th>Session</th>
+              <th>Entry · IST</th>
+              <th>Gap · IST</th>
+              <th>Qty</th>
+              <th>Entry price</th>
+              <th>Stop</th>
+              <th>Planned risk</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map(({ name, gap, status }) => (
+              <tr key={name + gap.date + gap.time}>
+                <td>
+                  <b>{gap.symbol}</b>
+                  <small>
+                    {name}
+                    {gap.bucket && name !== gap.bucket ? ' · ' + gap.bucket : ''}
+                  </small>
+                </td>
+                <td data-label="Session">
+                  {dateLabel(gap.date)}
+                  {r.full && gap.date >= r.replay_start && <small>Holdout</small>}
+                </td>
+                <td data-label="Entry · IST">{gap.time}</td>
+                <td data-label="Gap · IST">
+                  <b>{gap.gap_time ?? '—'}</b>
+                  <small>{gap.reason ?? 'Unpriced exit'}</small>
+                </td>
+                <td data-label="Qty">{gap.qty == null ? '—' : num(gap.qty)}</td>
+                <td data-label="Entry price">{amount(gap.entry, true)}</td>
+                <td data-label="Stop">{amount(gap.stop, true)}</td>
+                <td data-label="Planned risk">{amount(gap.risk, true)}</td>
+                <td>
+                  <span className="chip amber">{status}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Each simulation records its own gaps, so the same contract may appear more than once. Only
+        closed trades contribute to P&amp;L, fees and win rate. Sharpe is unavailable for periods with
+        gaps.
+      </p>
+    </section>
+  )
+}
+
 function Benchmark({ label, m }: { label: string; m: Metric | null }) {
   if (!m) return null
   return (
@@ -519,11 +660,12 @@ function Benchmark({ label, m }: { label: string; m: Metric | null }) {
       <td className="bold">
         {label}
         {!!m.unresolved?.length && ' · incomplete'}
+        {!!m.excluded?.length && ' · ' + num(m.excluded.length) + ' excluded'}
       </td>
       <td>{num(m.trades)}</td>
       <td>{pct(m.win_pct)}</td>
       <td>{decimal(m.profit_factor)}</td>
-      <td>{m.unresolved?.length ? '—' : decimal(m.sharpe)}</td>
+      <td>{m.unresolved?.length || m.excluded?.length ? '—' : decimal(m.sharpe)}</td>
       <td>{pct(m.drawdown)}</td>
       <td>{amount(m.fees)}</td>
       <td className={'bold ' + colour(m.net)}>{amount(m.net, true, true)}</td>
@@ -534,6 +676,7 @@ function Benchmark({ label, m }: { label: string; m: Metric | null }) {
 export function Backtest(t: Tools) {
   const { state: s, report: r, send, busy } = t
   const [source, setSource] = useState<Source>(r.source)
+  const [mode, setMode] = useState<BacktestMode>(r.mode)
   const [dates, setDates] = useState([r.start, r.end])
   const [runs, setRuns] = useState<Run[]>([])
   const [data, setData] = useState<Coverage[]>([])
@@ -571,10 +714,11 @@ export function Backtest(t: Tools) {
         className="card stack"
         onSubmit={(e) => {
           e.preventDefault()
-          send('research', { source, start: dates[0], end: dates[1], settings: cfg })
+          send('research', { source, mode, start: dates[0], end: dates[1], settings: cfg })
         }}
       >
         <h2>New backtest</h2>
+        <ModeChoice mode={mode} onChange={setMode} />
         <div className="row wrap replay-form">
           <label>
             Data source
@@ -626,18 +770,24 @@ export function Backtest(t: Tools) {
         </details>
         <p>
           Use at least 24 months for 12 months of training, monthly walk-forward tests and a three-month
-          frozen holdout. Short runs are exploratory.
+          frozen holdout. Shorter runs have no separate holdout in either mode.
         </p>
       </form>
       <Issues report={r} />
       <section className="card stack">
         <div className="between wrap">
           <div>
-            <h2>Options results</h2>
+            <div className="row wrap">
+              <h2>Options results</h2>
+              <ModeBadge mode={r.mode} />
+            </div>
             <p>
               {longSource(r.source)} · {dateLabel(r.test_start)} – {dateLabel(r.test_end)}
             </p>
           </div>
+          {mode !== r.mode && (
+            <small role="status">Run a new backtest to see {modeLabel(mode)} results.</small>
+          )}
         </div>
         <div className="tiles">
           <Stat
@@ -707,6 +857,7 @@ export function Backtest(t: Tools) {
           </div>
         </details>
       </section>
+      <PriceGaps report={r} runId={s.run_id} />
       <section className="card stack">
         <h2>Model validation</h2>
         <p>
@@ -779,7 +930,9 @@ export function Backtest(t: Tools) {
                     {run.id === 'demo' ? 'Included run' : 'Run ' + (runs.length - 1 - i)}
                   </b>
                   <p>
-                    {dateLabel(run.start)} – {dateLabel(run.end)}
+                    {dateLabel(run.start)} – {dateLabel(run.end)} · {modeLabel(run.mode)}
+                    {run.suspended && ' · incomplete'}
+                    {!!run.excluded && ' · ' + num(run.excluded) + ' excluded'}
                   </p>
                 </div>
                 <span className="chip">{s.run_id === run.id ? 'Selected' : 'Open'}</span>

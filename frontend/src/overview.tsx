@@ -18,7 +18,7 @@ import {
   pct,
   Tools,
 } from './types'
-import { Empty, OptionIcon, Issues, Stat, Title, TradeTable } from './common'
+import { Empty, OptionIcon, Issues, ModeBadge, Stat, Title, TradeTable } from './common'
 import { Equity, Outcomes, Spark } from './charts'
 
 export function Overview(t: Tools) {
@@ -47,7 +47,8 @@ export function Overview(t: Tools) {
         sub={
           <>
             <CalendarDays size={15} />
-            {dateLabel(r.test_start)} – {dateLabel(r.test_end)} <i /> Out-of-sample results
+            {dateLabel(r.test_start)} – {dateLabel(r.test_end)} <i /> Out-of-sample results{' '}
+            <ModeBadge mode={r.mode} />
           </>
         }
       >
@@ -82,7 +83,9 @@ export function Overview(t: Tools) {
                     {pct(m.return_pct, true)}
                   </span>
                   <strong>{amount(m.net, true, true)}</strong>
-                  <span className="subtle">{m.unresolved?.length ? 'closed P&L' : 'net P&L'}</span>
+                  <span className="subtle">
+                    {m.unresolved?.length || m.excluded?.length ? 'closed P&L' : 'net P&L'}
+                  </span>
                 </div>
               ) : (
                 <button className="text-link" onClick={t.data}>
@@ -100,7 +103,10 @@ export function Overview(t: Tools) {
           <div className="account-stats">
             <Stat label="Trades" value={num(m.trades)} />
             <Stat label="Profit factor" value={decimal(m.profit_factor)} />
-            <Stat label="Sharpe ratio" value={m.unresolved?.length ? '—' : decimal(m.sharpe)} />
+            <Stat
+              label="Sharpe ratio"
+              value={m.unresolved?.length || m.excluded?.length ? '—' : decimal(m.sharpe)}
+            />
             <Stat label="Max drawdown" value={a.trained ? pct(m.drawdown) : '—'} />
           </div>
         </section>

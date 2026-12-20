@@ -217,6 +217,29 @@ def close_order(
     }
 
 
+def gap_record(order: Order, minute: int | None, reason: str) -> dict:
+    """Keep the known entry and the first gap. There is no fill or realized exit P&L."""
+    c = order.contract
+    return {
+        "date": order.day,
+        "time": clock(order.minute),
+        "gap_time": clock(minute) if minute is not None else None,
+        "reason": reason,
+        "symbol": c.symbol,
+        "contract": c.key,
+        "kind": c.kind,
+        "strike": c.strike,
+        "expiry": c.expiry,
+        "series": c.series,
+        "bucket": order.bucket,
+        "qty": order.qty,
+        "lot": c.lot,
+        "entry": order.entry,
+        "stop": order.stop,
+        "risk": order.risk,
+    }
+
+
 def position_view(order: Order, mark: float | None, settings: Settings):
     return {
         **asdict(order),

@@ -1,5 +1,8 @@
 export type Book = 'Options'
 export type Bucket = 'ATM' | 'ITM' | 'OTM'
+export type BacktestMode = 'strict' | 'exploratory'
+export const modeLabel = (mode: BacktestMode = 'strict') =>
+  mode === 'exploratory' ? 'Exploratory' : 'Strict'
 export type Source = 'demo' | 'market'
 export type Page = 'Overview' | 'Signals' | 'Options' | 'Backtest' | 'Journal' | 'Risk'
 export const buckets: Bucket[] = ['ATM', 'ITM', 'OTM']
@@ -47,6 +50,20 @@ export type Trade = {
   holdout?: boolean
   charges: Record<string, number>
 }
+// Older strict reports contain only the entry date, time and contract name.
+export type Gap = {
+  date: string
+  time: string
+  symbol: string
+  gap_time?: string | null
+  reason?: string
+  bucket?: Bucket
+  qty?: number
+  entry?: number
+  stop?: number
+  risk?: number
+  holdout?: boolean
+}
 export type Metric = {
   equity: number
   net: number
@@ -61,10 +78,18 @@ export type Metric = {
   fees: number
   slippage: number
   sharpe: number | null
-  unresolved?: { date: string; time: string; symbol: string; gap_time?: string }[]
+  unresolved?: Gap[]
+  excluded?: Gap[]
   rejected?: Record<string, number>
 }
-export type Daily = { date: string; net: number; equity: number; holdout: boolean; incomplete: boolean }
+export type Daily = {
+  date: string
+  net: number
+  equity: number
+  holdout: boolean
+  incomplete: boolean
+  excluded?: boolean
+}
 export type Account = {
   metrics: Metric
   curve: Daily[]
@@ -97,6 +122,7 @@ export type Fold = {
   sessions: number
 }
 export type Report = {
+  mode: BacktestMode
   minimum_samples?: number
   accounts: Record<Book, Account>
   shadows: Record<Bucket, { metrics: Metric; trades: Trade[] }>
@@ -143,6 +169,8 @@ export type Paper = {
   id: string
   run_id: string
   mode: 'stream' | 'replay'
+  backtest_mode?: BacktestMode | null
+  excluded?: Gap[]
   source: Source
   date: string
   settings: Settings
@@ -186,8 +214,19 @@ export type State = {
   job: Job | null
   paper: Paper | null
 }
-export type Run = { source: Source; id: string; start: string; end: string }
-export type PaperRun = Pick<Paper, 'source' | 'mode' | 'id' | 'date' | 'status' | 'trades'>
+export type Run = {
+  source: Source
+  id: string
+  start: string
+  end: string
+  mode: BacktestMode
+  excluded?: number
+  suspended?: boolean
+}
+export type PaperRun = Pick<
+  Paper,
+  'source' | 'mode' | 'id' | 'date' | 'status' | 'trades' | 'backtest_mode' | 'excluded'
+>
 export type Tools = {
   state: State
   report: Report

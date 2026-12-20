@@ -25,7 +25,7 @@ When the index shows 366, Calls and Puts show zero and there is an NSE reference
 4. If the download fails, choose **Import reference pack**. Select a trusted current NiftyDesk reference ZIP or the original single-day NSE F&O bhavcopy ZIP. Keep it zipped. For example, use the [13 October 2026 NSE report](https://nsearchives.nseindia.in/content/fo/BhavCopy_NSE_FO_0_0_0_20261013_F_0000.csv.zip). The expected result on that date is 216 options expiring on 13 October.
 5. Use **Test Dhan candles** after starting with `--dhan`. This is a read-only sample of the **Through** date. It contacts Dhan directly and saves nothing. The counts use the same 15:20 cutoff as Local data. A successful sample establishes that Dhan returned rows. A sync also checks their prices against the exact contract's daily range.
 6. Choose **Sync missing options**. This retry reuses the saved index, requests only the incomplete side or sides of the option chain and preserves existing prices. Check the result in **Local data**. Use a full sync to extend dates, improve index coverage or widen the download range for a missing individual strike.
-7. **Run a new backtest** on at least six local market sessions. Saved reports keep their original inputs. The model needs at least 80 fully priced option examples from the training window. A session can have many examples or none. Short runs are exploratory. About two years of consistent history are needed for the separate holdout.
+7. **Run a new backtest** on at least six local market sessions. Saved reports keep their original inputs. The model needs at least 80 fully priced option examples from the training window. A session can have many examples or none. A separate holdout requires about two years of consistent history in either backtest mode.
 
 ### Interpreting a Dhan test
 
@@ -47,6 +47,15 @@ Version 3 stores only the nearest NIFTY call and put contracts. The reader also 
 The options-only app can read older mixed Parquet sessions and saved runs in place. Only the options training matrix is read from a saved model archive. The original mixed report stays on disk. Existing options paper positions, the daily loss lock, the balance and the options journal carry over. The app archives the previous mixed paper snapshot before replacing it. When updating a previously mixed session with saved futures candles, it also keeps the old Parquet snapshot. Make a full backup before upgrading.
 
 An index warning for a single session is a separate data check. Compare the named date with the exchange schedule. For example, on [8 November 2026](https://nsearchives.nseindia.in/content/circulars/FAOP76940.pdf) continuous trading started at 14:20 IST. A compliant file for that day will have no 09:15 open. The regular-session strategy skips such days. Never fill missing minutes with invented prices.
+
+## Repair a gap in a held option
+
+1. Open **Backtest → Price gaps**. Select **ML model** to see the main account. Record the trading date, expiry, strike, CE or PE and first gap time in IST. **Export all gaps** also includes the standalone tests and benchmarks. A missing candle and a zero-volume candle are distinct causes.
+2. Check the exact contract at that minute. **Local data** counts priced minutes across contracts. A full count for calls or puts can hide a gap in a single strike. Prices on either side of the gap cannot establish whether a stop was reached.
+3. Obtain verified one-minute candles for that same contract from your data provider. For a rolling options download, try a wider strike range. If the provider has no candle or reports no trade, leave the gap visible. Never copy the previous price, use the next price, change strikes or manufacture volume.
+4. Import verified replacement rows using the CSV format below. Start a **new Strict backtest** over the same dates with the same settings. Existing reports and saved replay candles stay unchanged. The next gap, if any, may only become visible after this repair.
+
+Until the missing data is available, **Exploratory** mode can show closed results from other trades. Treat them as partial evidence. Switching modes does not recover a missing price.
 
 ## Import a CSV
 

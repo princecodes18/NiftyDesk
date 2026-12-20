@@ -115,7 +115,7 @@ export function Guards({ state: { paper: p }, control, busy }: Tools) {
       <div className="row wrap">
         <button
           className="btn secondary grow"
-          disabled={busy || idle}
+          disabled={busy || idle || a?.blocked}
           onClick={() => control(p?.entries_paused ? 'enable' : 'pause_entries')}
         >
           {p?.entries_paused ? <Play /> : <Pause />}

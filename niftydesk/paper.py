@@ -8,7 +8,7 @@ from math import isfinite
 from . import legacy
 from .backtest import Models, pick, propose
 from .domain import C, Day, L, O, Quote, Settings, V, clock
-from .execution import Order, close_order, fill_price, pnl, position_view
+from .execution import Order, close_order, fill_price, gap_record, pnl, position_view
 from .strategy import candidates, setup_at, trend_at
 
 
@@ -234,10 +234,21 @@ class Paper:
             order = Order.load(acct["order"])
             bar = self.day.bars[order.contract.key][m]
             if not isfinite(bar[O]) or not bar[V] > 0:
-                acct.update(pending="Missing price", blocked=True)
-                self.s["message"] = (
-                    f"No tradable candle for {order.contract.symbol} at {clock(m)} IST. Trading is suspended."
-                )
+                if self.s.get("backtest_mode") == "exploratory" and self.s.get("use_report"):
+                    # Replay has already entered at the real simulated price. Keep the entry
+                    # in the audit, end trading for this session and discard any stale mark.
+                    reason = "No positive volume" if isfinite(bar[O]) else "Missing candle"
+                    self.s.setdefault("excluded", []).append(gap_record(order, m, reason))
+                    acct.update(order=None, mark=None, pending="", blocked=True)
+                    self.s["message"] = (
+                        f"Excluded {order.contract.symbol} at {clock(m)} IST. No tradable candle. "
+                        "The rest of the session is locked. The balance includes only closed trades."
+                    )
+                else:
+                    acct.update(pending="Missing price", blocked=True, mark=None)
+                    self.s["message"] = (
+                        f"No tradable candle for {order.contract.symbol} at {clock(m)} IST. Trading is suspended."
+                    )
             else:
                 reason = "Session close" if m >= cutoff else ""
                 if m < cutoff and trend == -order.direction:

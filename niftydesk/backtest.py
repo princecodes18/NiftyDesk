@@ -20,8 +20,8 @@ from pathlib import Path
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from .domain import BOOKS, BUCKETS, C, Day, L, O, Settings, V, clock
-from .execution import close_order, size_order
+from .domain import BOOKS, BUCKETS, BacktestMode, C, Day, L, O, Settings, V
+from .execution import close_order, gap_record, size_order
 from .strategy import FEATURES, Candidate, candidates, setup_at, trend_at
 
 MIN_SAMPLES = 80
@@ -37,6 +37,7 @@ class Exit:
 @dataclass(slots=True)
 class PriceGap:
     minute: int
+    reason: str = "Missing candle"
 
 
 @dataclass(slots=True)
@@ -77,13 +78,15 @@ def _path(order, bars, end: int, timed_exit: str) -> Exit | PriceGap:
     if len(first):
         j = int(first[0])
         if missing[j]:
-            return PriceGap(start + j)
+            return PriceGap(
+                start + j, "No positive volume" if isfinite(window[j, C]) else "Missing candle"
+            )
         initial = float(window[j, O])
         # Gaps can exceed a planned stop. Do not grant the better stop price.
         gap = initial < order.stop
         return Exit(start + j, initial if gap else order.stop, "Gap stop" if gap else "Stop loss")
     if not isfinite(bars[end, O]) or not bars[end, V] > 0:
-        return PriceGap(end)
+        return PriceGap(end, "No positive volume" if isfinite(bars[end, O]) else "Missing candle")
     return Exit(end, float(bars[end, O]), timed_exit)
 
 
@@ -196,7 +199,7 @@ def splits(dates: list[str], start: str, end: str):
         stop = next_month
     train_end = _months(first, 12).isoformat()
     holdout = _months(stop, -3).isoformat()
-    # Large date gaps and very sparse samples are exploratory.
+    # Large date gaps and very sparse samples do not support a separate holdout.
     full = (
         _months(first, 24) <= stop + tolerance
         and sum(d < train_end for d in dates) >= 180
@@ -220,7 +223,7 @@ def splits(dates: list[str], start: str, end: str):
                 group = boundaries[bisect_right(boundaries, d) - 1]
                 groups[group].append(d)
     else:
-        # Short samples are explicitly exploratory, never labelled as holdout.
+        # Short samples use walk-forward windows without a separate holdout.
         for d in dates[max(4, len(dates) // 2) :]:
             groups[d[:7]].append(d)
     folds = []
@@ -270,18 +273,23 @@ class Ledger:
     settings: Settings
     variant: str = "model"
     bucket: str = ""
+    mode: BacktestMode = "strict"
     trades: list[dict] = field(default_factory=list)
     curve: list[dict] = field(default_factory=list)
     rejected: Counter = field(default_factory=Counter)
     unresolved: list[dict] = field(default_factory=list)
+    excluded: list[dict] = field(default_factory=list)
     net: float = 0.0
 
     def __post_init__(self):
+        if self.mode not in ("strict", "exploratory"):
+            raise ValueError("Choose strict or exploratory backtesting.")
         if self.book not in BOOKS:
             raise ValueError("Only the options account can be simulated.")
 
     def session(self, day, events, holdout):
         today, busy_through = 0, -1
+        excluded_today = False
         cfg = self.settings
         for minute, cases in events:
             if minute <= busy_through or self.unresolved:
@@ -317,11 +325,18 @@ class Ledger:
                 continue
             ex = case.stress if self.variant == "stress" else case.exit
             if not isinstance(ex, Exit):
-                # A filled position must not disappear because a later bar is missing.
-                problem = {"date": day, "time": clock(minute), "symbol": order.contract.symbol}
-                if isinstance(ex, PriceGap):
-                    problem["gap_time"] = clock(ex.minute)
-                self.unresolved.append(problem)
+                # The order is already open. Never re-rank the setup or take a second
+                # trade after the gap. Only the next session may resume, from closed cash.
+                gap = ex if isinstance(ex, PriceGap) else None
+                record = gap_record(
+                    order, gap.minute if gap else None, gap.reason if gap else "Unresolved exit"
+                )
+                record["holdout"] = holdout
+                if self.mode == "exploratory" and gap is not None:
+                    self.excluded.append(record)
+                    excluded_today = True
+                else:
+                    self.unresolved.append(record)
                 break
             trade = close_order(order, ex.minute, ex.price, ex.reason, cfg)
             trade["holdout"] = holdout
@@ -336,18 +351,37 @@ class Ledger:
                 "equity": round(cfg.capital + self.net, 2),
                 "holdout": holdout,
                 "incomplete": bool(self.unresolved),
+                "excluded": excluded_today,
             }
         )
 
     def summary(self):
         return {
-            **metrics(self.trades, self.curve, self.settings.capital),
-            "unresolved": self.unresolved,
+            **metrics(
+                self.trades,
+                self.curve,
+                self.settings.capital,
+                unresolved=self.unresolved,
+                excluded=self.excluded,
+            ),
             "rejected": dict(self.rejected),
         }
 
+    def holdout_summary(self):
+        curve = [q for q in self.curve if q["holdout"]]
+        if not curve or any(not gap["holdout"] for gap in self.unresolved):
+            return None
+        starting = self.settings.capital + sum(t["net"] for t in self.trades if not t["holdout"])
+        return metrics(
+            [t for t in self.trades if t["holdout"]],
+            curve,
+            max(0.01, starting),
+            unresolved=self.unresolved,
+            excluded=[gap for gap in self.excluded if gap["holdout"]],
+        )
 
-def metrics(trades: list[dict], curve: list[dict], capital: float):
+
+def metrics(trades: list[dict], curve: list[dict], capital: float, *, unresolved=(), excluded=()):
     profits = np.array([t["net"] for t in trades], dtype=float)
     net = float(profits.sum())
     daily = np.array([q["net"] for q in curve], dtype=float)
@@ -359,6 +393,8 @@ def metrics(trades: list[dict], curve: list[dict], capital: float):
     profit = profits[profits > 0].sum()
     loss = -profits[profits < 0].sum()
     return {
+        "unresolved": list(unresolved),
+        "excluded": list(excluded),
         "net": round(net, 2),
         "equity": round(capital + net, 2),
         "return_pct": round(100 * net / capital, 2),
@@ -367,7 +403,7 @@ def metrics(trades: list[dict], curve: list[dict], capital: float):
         "win_pct": round(float(100 * (profits > 0).mean()), 1) if len(profits) else None,
         "drawdown": round(dd, 2),
         "sharpe": round(float(sqrt(252) * returns.mean() / returns.std(ddof=1)), 2)
-        if len(returns) > 1 and returns.std(ddof=1) > 1e-12
+        if not (unresolved or excluded) and len(returns) > 1 and returns.std(ddof=1) > 1e-12
         else None,
         "profit_factor": round(float(profit / loss), 2) if loss > 0 else None,
         "expectancy": round(net / len(trades), 2) if trades else None,
@@ -385,6 +421,7 @@ def run_research(
     *,
     source: str,
     count: int,
+    mode: BacktestMode = "strict",
     output: Path | None = None,
     progress: Callable[[float, str], None] = lambda *_: None,
 ):
@@ -424,10 +461,11 @@ def run_research(
             if variant != "stress"
             else settings.model_copy(update={"slippage_ticks": settings.slippage_ticks * 2}),
             variant,
+            mode=mode,
         )
         for variant in ("model", "momentum", "stress")
     }
-    shadows = {k: Ledger("Options", settings, bucket=k) for k in BUCKETS}
+    shadows = {k: Ledger("Options", settings, bucket=k, mode=mode) for k in BUCKETS}
     details = []
     if output:
         output.mkdir(exist_ok=True, parents=True)
@@ -462,9 +500,6 @@ def run_research(
                 ledger.session(d, events[d], holdout)
     progress(0.98, "Reconciling fills and charges")
     main = variants["model"]
-    hold_curve = [q for q in main.curve if q["holdout"]]
-    hold_trades = [t for t in main.trades if t["holdout"]]
-    starting = settings.capital + sum(t["net"] for t in main.trades if not t["holdout"])
     account = {
         "metrics": main.summary(),
         "curve": main.curve,
@@ -472,7 +507,7 @@ def run_research(
         "momentum": variants["momentum"].summary(),
         "stress": variants["stress"].summary(),
         "cash": metrics([], [], settings.capital),
-        "holdout": metrics(hold_trades, hold_curve, max(0.01, starting)) if hold_curve else None,
+        "holdout": main.holdout_summary(),
         "trained": "Options" in models.models,
         "available_days": sum(1 for x in coverage if min(x["bars"]["CE"], x["bars"]["PE"]) > 0),
     }
@@ -480,6 +515,7 @@ def run_research(
     if output:
         np.savez_compressed(output / "forward.npz", **training_data(events, dates))
     return {
+        "mode": mode,
         "accounts": {"Options": account},
         "shadows": {k: {"metrics": v.summary(), "trades": v.trades} for k, v in shadows.items()},
         "coverage": coverage,

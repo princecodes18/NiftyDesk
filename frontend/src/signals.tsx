@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Cast, Database, FastForward, Pause, Play, PlugZap, SkipForward, Unplug } from 'lucide-react'
 import { amount, clock, colour, dateLabel, finished, longSource, price, Tools } from './types'
-import { OptionIcon, Empty, Notice, Stat, Title, TradeTable } from './common'
+import { OptionIcon, Empty, ModeBadge, Notice, Stat, Title, TradeTable } from './common'
 import { Spot } from './charts'
 import { Guards } from './risk'
 
@@ -105,8 +105,11 @@ export function Signals(t: Tools) {
                 </button>
               </div>
               <p>
-                Use the final model trained through {dateLabel(r.folds.at(-1)!.train_end)}. The clock
-                advances one candle at a time. Pause to step through a setup.
+                <ModeBadge mode={original ? r.mode : 'strict'} />{' '}
+                {original && r.mode === 'exploratory'
+                  ? 'A price gap excludes the open trade and locks the rest of the session.'
+                  : 'A price gap suspends trading while a position is open.'}{' '}
+                The replay uses the model trained through {dateLabel(r.folds.at(-1)!.train_end)}.
               </p>
             </>
           ) : (
@@ -151,7 +154,8 @@ export function Signals(t: Tools) {
                 </span>
               </div>
               <span className="subtle">
-                {longSource(p.source)} · {p.time} IST
+                {!stream && <ModeBadge mode={p.backtest_mode ?? 'strict'} />} {longSource(p.source)} ·{' '}
+                {p.time} IST
               </span>
             </div>
             <div className="between wrap">
@@ -167,7 +171,9 @@ export function Signals(t: Tools) {
               </div>
             </div>
             <Spot points={p.spot} />
-            {p.message && <Notice warn={p.status !== 'finished'}>{p.message}</Notice>}
+            {p.message && (
+              <Notice warn={p.status !== 'finished' || !!p.excluded?.length}>{p.message}</Notice>
+            )}
             {active && !stream && (
               <div className="row wrap">
                 <button

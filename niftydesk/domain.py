@@ -22,6 +22,7 @@ O, H, L, C, V, OI = range(6)
 BOOKS = ("Options",)
 BUCKETS = ("ATM", "ITM", "OTM")
 KINDS = ("INDEX", "CE", "PE")
+BacktestMode = Literal["strict", "exploratory"]
 
 
 def clock(minute: int) -> str:

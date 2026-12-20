@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from niftydesk.backtest import Ledger, build_day, metrics, splits
+from niftydesk.backtest import Ledger, build_day, metrics, splits, training_data
 from niftydesk.demo import END, START, dates, synthetic_day
-from niftydesk.domain import C, Contract, Day, Settings, blank, clock
+from niftydesk.domain import C, Contract, Day, Settings, V, blank, clock
 from niftydesk.execution import charges, close_order, fill_price, size_order
 from niftydesk.strategy import FEATURES, candidates, setup_at, universe
 
@@ -181,7 +181,104 @@ def test_zero_volume_at_exit_records_an_unpriced_minute_and_excludes_target():
         assert not ledger.trades
 
 
-def test_no_rank_by_future_fill_availability():
+@pytest.mark.parametrize("variant", ["model", "stress", "momentum"])
+@pytest.mark.parametrize("holdout", [True, False])
+def test_gap_modes_keep_closed_cash_skip_remaining_setups_and_split_holdout(variant, holdout):
+    cfg = Settings()
+    d = toy_day()
+    # Three distinct setups. Close the first at its stop, lose the second's price,
+    # then observe a third fully priced setup that must never fill on the same day.
+    d.index[20] = [24003, 24007, 24001, 24006, 0, 0]
+    d.index[25] = [24003, 24010, 24001, 24009, 0, 0]
+    tape = d.bars["2026-04-07/CE/24000"]
+    tape[17, :4] = [100, 101, 70, 99]
+    tape[24] = np.nan
+    events, _ = build_day(d, cfg)
+    assert [minute for minute, _ in events] == [16, 21, 26]
+    for _, (case,) in events:
+        case.score = 500
+    assert events[1][1][0].target is None
+    samples = training_data({d.date: events}, [d.date])["Options"]
+    assert len(samples) == 2
+    strict = Ledger("Options", cfg, variant)
+    explore = Ledger("Options", cfg, variant, mode="exploratory")
+    for ledger in (strict, explore):
+        ledger.session(d.date, events, holdout)
+        assert len(ledger.trades) == 1
+        first = ledger.trades[0]
+        assert first["entry_time"] == "09:31" and first["net"] < 0
+        assert ledger.net == first["net"] == ledger.curve[0]["net"]
+        assert ledger.summary()["fees"] == first["fees"]
+        assert ledger.curve[0]["equity"] == cfg.capital + first["net"]
+        assert not ledger.rejected
+    assert strict.unresolved == explore.excluded and not strict.excluded and not explore.unresolved
+    (gap,) = explore.excluded
+    assert gap["time"] == "09:36" and gap["gap_time"] == "09:39"
+    assert gap["reason"] == "Missing candle" and gap["holdout"] == holdout
+    assert gap["entry"] > gap["stop"] > 0 and gap["qty"] == 65
+    assert {"exit", "exit_time", "gross", "net", "fees"}.isdisjoint(gap)
+    assert strict.curve[0]["incomplete"] and not strict.curve[0]["excluded"]
+    assert not explore.curve[0]["incomplete"] and explore.curve[0]["excluded"]
+
+    next_day = toy_day()
+    next_day.date = "2026-04-06"
+    clean, _ = build_day(next_day, cfg)
+    clean[0][1][0].score = 500
+    for ledger in (strict, explore):
+        ledger.session(next_day.date, clean, True)
+        assert ledger.summary()["sharpe"] is None
+    assert strict.curve[-1]["incomplete"] and len(strict.trades) == 1
+    assert len(explore.trades) == 2 and explore.trades[-1]["date"] == next_day.date
+    assert not explore.curve[-1]["excluded"] and not explore.curve[-1]["incomplete"]
+    assert explore.summary()["equity"] == round(cfg.capital + sum(t["net"] for t in explore.trades), 2)
+    assert explore.holdout_summary()["excluded"] == ([gap] if holdout else [])
+    assert explore.holdout_summary()["equity"] == explore.summary()["equity"]
+    if holdout:
+        assert strict.holdout_summary()["unresolved"] == [gap]
+    else:
+        assert strict.holdout_summary() is None
+        assert explore.holdout_summary()["net"] == explore.trades[-1]["net"]
+
+
+@pytest.mark.parametrize("minute", [20, 365])
+def test_exploratory_records_zero_volume_even_on_exit_without_reranking(minute):
+    cfg = Settings()
+    d = toy_day()
+    tape = d.bars["2026-04-07/CE/24000"]
+    d.add(Contract("CE", "2026-04-07", 24050, 65, 0.05, "W"), tape.copy())
+    tape[minute, V] = 0
+    events, _ = build_day(d, cfg)
+    for case in events[0][1]:
+        case.score = 500 if case.item.bucket == "ATM" else 5
+    for bucket in ("", "ATM", "OTM"):
+        ledger = Ledger("Options", cfg, bucket=bucket, mode="exploratory")
+        ledger.session(d.date, events, False)
+        if bucket == "OTM":
+            assert len(ledger.trades) == 1 and not ledger.excluded
+        else:
+            (gap,) = ledger.excluded
+            assert gap["reason"] == "No positive volume" and gap["gap_time"] == clock(minute)
+            assert gap["bucket"] == "ATM" and not ledger.trades
+            assert ledger.summary()["win_pct"] is None and ledger.summary()["equity"] == cfg.capital
+
+
+def test_exploratory_does_not_hide_other_failures():
+    d = toy_day()
+    cfg = Settings()
+    with pytest.raises(ValueError, match="strict or exploratory"):
+        Ledger("Options", cfg, mode="ignore")
+    events, _ = build_day(d, cfg)
+    sample = events[0][1][0]
+    sample.score = 100
+    sample.exit = None
+    ledger = Ledger("Options", cfg, mode="exploratory")
+    ledger.session(d.date, events, False)
+    assert ledger.unresolved[0]["reason"] == "Unresolved exit"
+    assert not ledger.excluded and not ledger.trades
+
+
+@pytest.mark.parametrize("mode", ["strict", "exploratory"])
+def test_no_rank_by_future_fill_availability(mode):
     d = toy_day()
     c = Contract("CE", "2026-04-07", 24050, 65, 0.05, "W")
     d.add(c, d.bars["2026-04-07/CE/24000"].copy())
@@ -189,9 +286,10 @@ def test_no_rank_by_future_fill_availability():
     events, _ = build_day(d, Settings())
     for case in events[0][1]:
         case.score = 5 if case.item.bucket == "ATM" else 100
-    ledger = Ledger("Options", Settings())
+    ledger = Ledger("Options", Settings(), mode=mode)
     ledger.session(d.date, events, False)
     assert not ledger.trades and ledger.rejected["No executable next open"] == 1
+    assert not ledger.excluded and not ledger.unresolved
 
 
 def test_frozen_holdout_and_metrics():
