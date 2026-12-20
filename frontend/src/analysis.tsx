@@ -4,7 +4,6 @@ import {
   allTrades,
   amount,
   api,
-  books,
   buckets,
   byTime,
   colour,
@@ -86,7 +85,7 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
   }, [scope, r, runs])
   const filtered = data.filter(
     (t) =>
-      (side === 'All' || [t.book, t.kind, t.bucket].some((item) => item === side)) &&
+      (side === 'All' || [t.kind, t.bucket].some((item) => item === side)) &&
       (!day || t.date === day) &&
       (result === 'All' || (result === 'Win' ? t.net > 0 : t.net < 0)) &&
       (phase === 'All' ||
@@ -166,8 +165,10 @@ export function Journal({ state, report: r, inspect, toast }: Tools) {
             onChange={(e) => setDay(e.target.value)}
           />
           <select aria-label="Instrument" value={side} onChange={(e) => setSide(e.target.value)}>
-            <option value="All">All instruments</option>
-            {[...books, 'CE', 'PE', ...buckets].map((b) => (
+            <option value="All">All options</option>
+            <option value="CE">Calls (CE)</option>
+            <option value="PE">Puts (PE)</option>
+            {buckets.map((b) => (
               <option key={b}>{b}</option>
             ))}
           </select>

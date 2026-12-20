@@ -40,7 +40,7 @@ def test_stream_buy_ask_exit_bid_duplicate_bar_and_stale_quote():
     assert acct["order"]["entry"] == 101
     p.live_minute(16, ts + 1, True)
     p.live_minute(15, ts + 1, True)
-    assert len(p.s["signals"]) == 2
+    assert len(p.s["signals"]) == 1
     p.flatten(ts + 6)
     assert acct["pending"] == "Emergency exit" and not p.s["trades"]
     p.quote(key, Quote(90, 91, 10, 65, ts + 7), 16, ts + 7)
@@ -60,21 +60,35 @@ def test_no_stream_entry_on_stale_price_or_little_depth(lag, qty):
     assert p.s["signals"][-1]["reason"] == "Missing or stale quote"
 
 
-def test_one_book_can_lock_while_other_stays_open():
+def test_put_loss_locks_the_account_before_a_call_signal():
     p = make_paper("stream")
     ts = stamp(p.day.date, 16).timestamp()
-    c = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M", "343")
-    order, _ = size_order(c, p.day.date, 15, 1, "", 24000, p.cfg, cash=500000, today=0)
-    p.s["books"]["Futures"]["order"] = asdict(order)
-    p.quote(c.key, Quote(23700, 23701, 65, 65, ts), 16, ts)
-    assert p.s["books"]["Futures"]["blocked"]
-    assert p.s["books"]["Futures"]["net"] < -10000
+    c = Contract("PE", "2026-04-07", 24000, 65, 0.05, "W", "343")
+    p.day.add(c)
+    order, _ = size_order(c, p.day.date, 14, -1, "ATM", 200, p.cfg, cash=500000, today=0)
+    assert set(p.s["books"]) == {"Options"}
+    account = p.s["books"]["Options"]
+    account["order"] = asdict(order)
+    p.quote(c.key, Quote(35, 36, 65, 65, ts), 15, ts)
+    assert account["blocked"] and account["net"] < -10000
+    assert p.s["trades"][0]["kind"] == "PE"
     p.quote("2026-04-07/CE/24000", Quote(98, 101, 65, 65, ts), 16, ts)
     p.live_minute(16, ts, True)
-    assert p.s["books"]["Options"]["order"]
-    p.quote("2026-04-07/CE/24000", Quote(98, 101, 65, 65, ts + 1), 365, ts + 1)
+    assert not has_position(p.s) and not p.s["signals"]
+
+
+def test_live_session_close_exits_at_executable_bid():
+    p = make_paper("stream")
+    ts = stamp(p.day.date, 16).timestamp()
+    key = "2026-04-07/CE/24000"
+    p.quote(key, Quote(98, 101, 65, 65, ts), 16, ts)
+    p.live_minute(16, ts, True)
+    assert has_position(p.s)
+    ts = stamp(p.day.date, 365).timestamp()
+    p.quote(key, Quote(98, 101, 65, 65, ts), 365, ts)
     assert not has_position(p.s)
     assert p.s["trades"][-1]["reason"] == "Session close"
+    assert p.s["trades"][-1]["exit"] == 98
 
 
 def test_unresolved_missing_price_is_not_a_phantom_fill():
@@ -114,7 +128,7 @@ def test_persist_replay_exactly_once(tmp_path):
     assert len(third.paper_history()) == 1
 
 
-def test_saved_replay_matches_daily_execution_including_margin(tmp_path):
+def test_saved_replay_matches_daily_execution_and_balance(tmp_path):
     rt = Runtime(tmp_path)
     for d in ("2026-11-24", "2026-11-27", "2026-11-30"):
         rt.start_replay(d, 1, True)
@@ -136,26 +150,17 @@ def test_saved_replay_matches_daily_execution_including_margin(tmp_path):
         rt.start_replay("2025-12-19", 1, True)
 
 
-def test_market_research_partial_contract_coverage_and_frozen_replay(tmp_path):
+def test_market_research_options_only_and_frozen_replay(tmp_path):
     rt = Runtime(tmp_path)
     sample = list(dates())[:12]
 
-    def days():
-        for iso in sample:
-            day = synthetic_day(iso)
-            for key in list(day.contracts):
-                if day.contracts[key].kind == "FUT":
-                    del day.contracts[key]
-                    del day.bars[key]
-            yield day
-
-    rt.market.save(days())
+    rt.market.save(synthetic_day(iso) for iso in sample)
     rt.research("market", sample[0], sample[-1], Settings())
     rt.task.join(30)
     assert rt.job["status"] == "complete", rt.job
-    assert not rt.report["accounts"]["Futures"]["trained"]
+    assert set(rt.report["accounts"]) == {"Options"}
     assert rt.report["accounts"]["Options"]["trained"]
-    assert rt.report["accounts"]["Futures"]["available_days"] == 0
+    assert rt.report["accounts"]["Options"]["available_days"] == len(sample)
     last = rt.market.get(sample[-1])
     old = last.index[3, 3]
     last.index[3, 3] *= 1.01
@@ -214,6 +219,7 @@ def test_runtime_stream_reconnect_preserves_day_lock_and_balances(tmp_path, monk
         assert rt.state()["paper"]["status"] == "streaming"
 
     def setup(rt):
+        rt.settings = Settings(per_trade=2000, daily_loss=2200)
         rt.current = "market-fixture"
         rt.report["source"] = "market"
         rt.report["test_end"] = "2026-03-31"
@@ -234,10 +240,9 @@ def test_runtime_stream_reconnect_preserves_day_lock_and_balances(tmp_path, monk
     start(rt)
     assert has_position(rt.session)
     key = rt.session["id"]
-    # Simulate an adverse move and a loss lock on the other book.
+    # A gap through the stop triggers a session lock.
     ts = simulated[0].timestamp() + 2
     rt.engine.quote("2026-04-07/CE/24000", Quote(65, 66, 65, 65, ts), 16, ts)
-    rt.session["books"]["Futures"].update(net=-10100, blocked=True)
     loss = rt.session["books"]["Options"]["net"]
     assert loss < -2000 and not has_position(rt.session)
     rt.control("disconnect")
@@ -250,7 +255,7 @@ def test_runtime_stream_reconnect_preserves_day_lock_and_balances(tmp_path, monk
     setup(rt)
     start(rt)
     assert rt.session["id"] == key and rt.session["entries_paused"]
-    assert rt.session["books"]["Futures"]["blocked"]
+    assert rt.session["books"]["Options"]["blocked"]
     assert rt.session["books"]["Options"]["net"] == loss
     assert len(rt.session["trades"]) == 1
     assert not has_position(rt.session)
@@ -258,8 +263,7 @@ def test_runtime_stream_reconnect_preserves_day_lock_and_balances(tmp_path, monk
     simulated[0] = stamp("2026-04-06", 15)
     start(rt)
     assert rt.session["id"] != key
-    assert not rt.session["books"]["Futures"]["blocked"]
-    assert rt.session["books"]["Futures"]["opening"] == 489900
+    assert not rt.session["books"]["Options"]["blocked"]
     assert rt.session["books"]["Options"]["opening"] == 500000 + loss
     assert rt.session["books"]["Options"]["net"] == 0
     rt.stop()

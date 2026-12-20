@@ -1,17 +1,14 @@
-export type Book = 'Futures' | 'Options'
+export type Book = 'Options'
 export type Bucket = 'ATM' | 'ITM' | 'OTM'
 export type Source = 'demo' | 'market'
 export type Page = 'Overview' | 'Signals' | 'Options' | 'Backtest' | 'Journal' | 'Risk'
-export const books: Book[] = ['Futures', 'Options']
 export const buckets: Bucket[] = ['ATM', 'ITM', 'OTM']
-export const colours = { Futures: '#5964dc', Options: '#009879' }
+export const colours = { Options: '#009879', CE: '#5964dc', PE: '#009879' }
 export type Settings = {
   capital: number
   per_trade: number
   daily_loss: number
-  future_stop_pct: number
   option_stop_pct: number
-  margin_pct: number
   max_lots: number
   slippage_ticks: number
   min_edge: number
@@ -25,12 +22,12 @@ export type Trade = {
   date: string
   symbol: string
   contract: string
-  kind: 'FUT' | 'CE' | 'PE'
+  kind: 'CE' | 'PE'
   expiry: string
   expiry_day: boolean
   series: 'W' | 'M'
-  bucket: Bucket | ''
-  side: 'Long' | 'Short'
+  bucket: Bucket
+  side: 'Long'
   entry_time: string
   exit_time: string
   entry: number
@@ -64,7 +61,7 @@ export type Metric = {
   fees: number
   slippage: number
   sharpe: number | null
-  unresolved?: { date: string; time: string; symbol: string }[]
+  unresolved?: { date: string; time: string; symbol: string; gap_time?: string }[]
   rejected?: Record<string, number>
 }
 export type Daily = { date: string; net: number; equity: number; holdout: boolean; incomplete: boolean }
@@ -81,8 +78,8 @@ export type Account = {
 }
 export type Coverage = {
   date: string
-  bars: Record<'INDEX' | 'FUT' | 'CE' | 'PE', number>
-  priced?: Record<'INDEX' | 'FUT' | 'CE' | 'PE', number>
+  bars: Record<'INDEX' | 'CE' | 'PE', number>
+  priced?: Record<'INDEX' | 'CE' | 'PE', number>
   required?: number
   has_open?: boolean
   notes: string[]
@@ -254,5 +251,5 @@ export const prevDay = (iso: string) =>
 export const longSource = (src: Source) => (src === 'demo' ? 'Synthetic demo' : 'Local market data')
 export const byTime = (a: Trade, b: Trade) =>
   (b.date + b.entry_time).localeCompare(a.date + a.entry_time)
-export const allTrades = (r: Report) => books.flatMap((b) => r.accounts[b].trades).sort(byTime)
+export const allTrades = (r: Report) => [...r.accounts.Options.trades].sort(byTime)
 export const finished = (p: Paper | null) => !p || ['finished', 'incomplete'].includes(p.status)

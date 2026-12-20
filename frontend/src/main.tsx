@@ -179,7 +179,11 @@ function App() {
             })}
           </nav>
           <div className="row head-actions">
-            <button aria-label="Open market data" className={'source ' + report.source} onClick={t.data}>
+            <button
+              aria-label="Open market data"
+              className={'source ' + report.source}
+              onClick={t.data}
+            >
               <Database size={15} />
               {longSource(report.source)}
               <ChevronDown size={13} />
@@ -204,7 +208,11 @@ function App() {
               )}
               <div>
                 <b>
-                  {j.kind === 'backtest' ? 'Backtest' : j.kind === 'import' ? 'CSV import' : 'Data sync'}
+                  {j.kind === 'backtest'
+                    ? 'Backtest'
+                    : j.kind === 'import'
+                      ? 'CSV import'
+                      : 'Data sync'}
                 </b>{' '}
                 · {j.message}
               </div>
@@ -224,7 +232,7 @@ function App() {
         )}
         <PageView key={page + state.run_id} {...t} />
         <footer className="between wrap">
-          <span>NiftyDesk &nbsp; / &nbsp; NSE · NIFTY 50 &nbsp; / &nbsp; IST</span>
+          <span>NiftyDesk &nbsp; / &nbsp; NSE · NIFTY 50 options &nbsp; / &nbsp; IST</span>
           <span>
             {report.source === 'demo'
               ? 'Synthetic demo · No real market performance'
@@ -248,13 +256,13 @@ function App() {
         <Modal title="About NiftyDesk" onClose={() => setModal('')}>
           <div className="stack">
             <Notice>
-              NiftyDesk is a local NIFTY 50 research and paper trading tool. It cannot send real orders.
+              NiftyDesk simulates buying NIFTY 50 calls and puts. It cannot send real orders.
             </Notice>
             <div>
               <h3>Explore a session</h3>
               <p>
-                Open Signals and start a replay. Pause the clock to examine a setup or step one minute at
-                a time.
+                Open Signals and start a replay. Pause the clock to examine a setup or step one minute
+                at a time.
               </p>
             </div>
             <div>
@@ -267,9 +275,9 @@ function App() {
             <div>
               <h3>Read the results</h3>
               <p>
-                Overview and Options show the selected historical run. The accounts are independent.
-                Paper trading has separate balances and a separate journal. All dates and times use India
-                Standard Time.
+                Calls and puts share one balance and risk budget. The three standalone strike tests are
+                independent simulations. Paper trading has its own balance and journal. All dates and
+                times use India Standard Time.
               </p>
             </div>
             <button className="btn primary" onClick={t.data}>

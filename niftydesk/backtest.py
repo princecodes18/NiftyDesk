@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from .domain import BOOKS, BUCKETS, C, Day, H, L, O, Settings, V, clock
+from .domain import BOOKS, BUCKETS, C, Day, L, O, Settings, V, clock
 from .execution import close_order, size_order
 from .strategy import FEATURES, Candidate, candidates, setup_at, trend_at
 
@@ -35,12 +35,17 @@ class Exit:
 
 
 @dataclass(slots=True)
+class PriceGap:
+    minute: int
+
+
+@dataclass(slots=True)
 class Case:
     day: str
     item: Candidate
     raw: float | None = None
-    exit: Exit | None = None
-    stress: Exit | None = None
+    exit: Exit | PriceGap | None = None
+    stress: Exit | PriceGap | None = None
     target: float | None = None
     score: float | None = None
 
@@ -62,23 +67,23 @@ def propose(item, day, settings, reference, cash, today, score=None, lots_limit=
     )
 
 
-def _path(order, bars, end: int, timed_exit: str) -> Exit | None:
+def _path(order, bars, end: int, timed_exit: str) -> Exit | PriceGap:
     """Scheduled exit is at the next open. Check stops *before* that open only."""
     start = order.minute
     window = bars[start:end]
-    triggered = window[:, L] <= order.stop if order.side > 0 else window[:, H] >= order.stop
+    triggered = window[:, L] <= order.stop
     missing = ~np.isfinite(window[:, C]) | ~(window[:, V] > 0)
     first = np.flatnonzero(triggered | missing)
     if len(first):
         j = int(first[0])
         if missing[j]:
-            return None
+            return PriceGap(start + j)
         initial = float(window[j, O])
         # Gaps can exceed a planned stop. Do not grant the better stop price.
-        gap = (initial - order.stop) * order.side < 0
+        gap = initial < order.stop
         return Exit(start + j, initial if gap else order.stop, "Gap stop" if gap else "Stop loss")
     if not isfinite(bars[end, O]) or not bars[end, V] > 0:
-        return None
+        return PriceGap(end)
     return Exit(end, float(bars[end, O]), timed_exit)
 
 
@@ -111,7 +116,7 @@ def build_day(day: Day, settings: Settings):
             if order is None:
                 continue
             sample.exit = _path(order, bars, end, reason)
-            if sample.exit:
+            if isinstance(sample.exit, Exit):
                 ex = sample.exit
                 sample.target = close_order(order, ex.minute, ex.price, ex.reason, settings)["net"]
             if settings.slippage_ticks:
@@ -125,17 +130,14 @@ def build_day(day: Day, settings: Settings):
 
 
 class Models:
-    """Independent net INR regressors. Never load pickle files or imported code."""
+    """Learn the net INR result of buying one lot of a call or put."""
 
     def __init__(self, training: dict[str, np.ndarray]):
+        data = training["Options"]
         self.models = {}
-        self.sizes = {}
-        for book in BOOKS:
-            data = training[book]
-            self.sizes[book] = len(data)
-            if len(data) < MIN_SAMPLES:
-                continue
-            self.models[book] = HistGradientBoostingRegressor(
+        self.sizes = {"Options": len(data)}
+        if len(data) >= MIN_SAMPLES:
+            self.models["Options"] = HistGradientBoostingRegressor(
                 max_iter=55,
                 max_leaf_nodes=12,
                 max_depth=4,
@@ -147,32 +149,28 @@ class Models:
             ).fit(data[:, :-1], data[:, -1])
 
     def score(self, items: list[Candidate]) -> list[float | None]:
-        scores = [None] * len(items)
-        for book, model in self.models.items():
-            indices = [i for i, item in enumerate(items) if item.book == book]
-            if indices:
-                estimates = model.predict([items[i].features for i in indices])
-                for i, value in zip(indices, estimates):
-                    scores[i] = round(float(value), 2) if isfinite(value) else None
-        return scores
+        model = self.models.get("Options")
+        if model is None or not items:
+            return [None] * len(items)
+        estimates = model.predict([item.features for item in items])
+        return [round(float(value), 2) if isfinite(value) else None for value in estimates]
 
     @classmethod
     def read(cls, path: Path):
         with np.load(path, allow_pickle=False) as archive:
-            return cls({book: archive[book] for book in BOOKS})
+            # Older archives may contain a second matrix. Never load or fit it.
+            return cls({"Options": archive["Options"]})
 
 
 def training_data(events, dates):
-    arrays = {book: [] for book in BOOKS}
-    for day in dates:
-        for _, cases in events[day]:
-            for sample in cases:
-                if sample.target is not None:
-                    arrays[sample.item.book].append((*sample.item.features, sample.target))
-    return {
-        book: np.asarray(rows, dtype=np.float64).reshape(-1, len(FEATURES) + 1)
-        for book, rows in arrays.items()
-    }
+    rows = [
+        (*sample.item.features, sample.target)
+        for day in dates
+        for _, cases in events[day]
+        for sample in cases
+        if sample.target is not None
+    ]
+    return {"Options": np.asarray(rows, dtype=np.float64).reshape(-1, len(FEATURES) + 1)}
 
 
 def _months(day: date, n: int) -> date:
@@ -234,7 +232,6 @@ def splits(dates: list[str], start: str, end: str):
 def pick(
     items: list[Candidate],
     scores: list[float | None],
-    book: str,
     day: str,
     s: Settings,
     cash: float,
@@ -247,9 +244,7 @@ def pick(
     indices = [
         i
         for i, item in enumerate(items)
-        if item.book == book
-        and (not bucket or item.bucket == bucket)
-        and (not baseline or item.bucket in ("", "ATM"))
+        if (not bucket or item.bucket == bucket) and (not baseline or item.bucket == "ATM")
     ]
     if not indices:
         return None, "No eligible contract data"
@@ -281,6 +276,10 @@ class Ledger:
     unresolved: list[dict] = field(default_factory=list)
     net: float = 0.0
 
+    def __post_init__(self):
+        if self.book not in BOOKS:
+            raise ValueError("Only the options account can be simulated.")
+
     def session(self, day, events, holdout):
         today, busy_through = 0, -1
         cfg = self.settings
@@ -295,7 +294,6 @@ class Ledger:
             ix, why = pick(
                 items,
                 scores,
-                self.book,
                 day,
                 cfg,
                 cfg.capital + self.net,
@@ -318,11 +316,12 @@ class Ledger:
                 self.rejected[why] += 1
                 continue
             ex = case.stress if self.variant == "stress" else case.exit
-            if ex is None:
+            if not isinstance(ex, Exit):
                 # A filled position must not disappear because a later bar is missing.
-                self.unresolved.append(
-                    {"date": day, "time": clock(minute), "symbol": order.contract.symbol}
-                )
+                problem = {"date": day, "time": clock(minute), "symbol": order.contract.symbol}
+                if isinstance(ex, PriceGap):
+                    problem["gap_time"] = clock(ex.minute)
+                self.unresolved.append(problem)
                 break
             trade = close_order(order, ex.minute, ex.price, ex.reason, cfg)
             trade["holdout"] = holdout
@@ -418,18 +417,15 @@ def run_research(
     if not dates:
         raise ValueError("No sessions available in that range.")
     folds, full = splits(dates, start, end)
-    accounts = {
-        book: {
-            variant: Ledger(
-                book,
-                settings
-                if variant != "stress"
-                else settings.model_copy(update={"slippage_ticks": settings.slippage_ticks * 2}),
-                variant,
-            )
-            for variant in ("model", "momentum", "stress")
-        }
-        for book in BOOKS
+    variants = {
+        variant: Ledger(
+            "Options",
+            settings
+            if variant != "stress"
+            else settings.model_copy(update={"slippage_ticks": settings.slippage_ticks * 2}),
+            variant,
+        )
+        for variant in ("model", "momentum", "stress")
     }
     shadows = {k: Ledger("Options", settings, bucket=k) for k in BUCKETS}
     details = []
@@ -460,36 +456,31 @@ def run_research(
             # The replay model only sees sessions strictly earlier than its replay range.
             np.savez_compressed(output / "replay.npz", **data)
         for d in test:
-            for account in accounts.values():
-                for ledger in account.values():
-                    ledger.session(d, events[d], holdout)
+            for ledger in variants.values():
+                ledger.session(d, events[d], holdout)
             for ledger in shadows.values():
                 ledger.session(d, events[d], holdout)
     progress(0.98, "Reconciling fills and charges")
-    report = {}
-    for book, variants in accounts.items():
-        main = variants["model"]
-        hold_curve = [q for q in main.curve if q["holdout"]]
-        hold_trades = [t for t in main.trades if t["holdout"]]
-        starting = settings.capital + sum(t["net"] for t in main.trades if not t["holdout"])
-        report[book] = {
-            "metrics": main.summary(),
-            "curve": main.curve,
-            "trades": main.trades,
-            "momentum": variants["momentum"].summary(),
-            "stress": variants["stress"].summary(),
-            "cash": metrics([], [], settings.capital),
-            "holdout": metrics(hold_trades, hold_curve, max(0.01, starting)) if hold_curve else None,
-            "trained": book in models.models,
-            "available_days": sum(1 for x in coverage if x["bars"]["FUT"] > 0)
-            if book == "Futures"
-            else sum(1 for x in coverage if min(x["bars"]["CE"], x["bars"]["PE"]) > 0),
-        }
-    # No future/live fit is allowed to change an evaluated holdout.
+    main = variants["model"]
+    hold_curve = [q for q in main.curve if q["holdout"]]
+    hold_trades = [t for t in main.trades if t["holdout"]]
+    starting = settings.capital + sum(t["net"] for t in main.trades if not t["holdout"])
+    account = {
+        "metrics": main.summary(),
+        "curve": main.curve,
+        "trades": main.trades,
+        "momentum": variants["momentum"].summary(),
+        "stress": variants["stress"].summary(),
+        "cash": metrics([], [], settings.capital),
+        "holdout": metrics(hold_trades, hold_curve, max(0.01, starting)) if hold_curve else None,
+        "trained": "Options" in models.models,
+        "available_days": sum(1 for x in coverage if min(x["bars"]["CE"], x["bars"]["PE"]) > 0),
+    }
+    # The streaming fit never changes an evaluated holdout.
     if output:
         np.savez_compressed(output / "forward.npz", **training_data(events, dates))
     return {
-        "accounts": report,
+        "accounts": {"Options": account},
         "shadows": {k: {"metrics": v.summary(), "trades": v.trades} for k, v in shadows.items()},
         "coverage": coverage,
         "folds": details,

@@ -25,7 +25,7 @@ FEATURES = (
     "days_to_expiry",
     "monthly",
     "moneyness",
-    "premium_or_basis",
+    "premium",
     "volume_lots",
     "open_interest_lots",
     "contract_change",
@@ -53,7 +53,7 @@ class Candidate:
 
     @property
     def book(self):
-        return "Futures" if self.contract.kind == "FUT" else "Options"
+        return "Options"
 
 
 def trend_at(index: np.ndarray, minute: int) -> int:
@@ -110,9 +110,7 @@ def setup_at(day: Day, minute: int, settings: Settings) -> Setup | None:
 
 def universe(listed, spot: float, direction: int, steps: int = 1):
     """Select listed strikes using known spot. Only a call or a put may be bought."""
-    future, opts, strikes = listed
-    if future is not None:
-        yield future, ""
+    opts, strikes = listed
     if not strikes:
         return
     index = min(range(len(strikes)), key=lambda i: (abs(strikes[i] - spot), strikes[i]))
@@ -140,18 +138,17 @@ def candidates(day: Day, setup: Setup, listed, settings: Settings) -> list[Candi
         if not isfinite(last[C]) or last[C] <= 0 or not last[V] > 0:
             continue
         dte = (date.fromisoformat(contract.expiry) - date.fromisoformat(day.date)).days
-        future = contract.kind == "FUT"
         intrinsic = max(0, (setup.spot - contract.strike) * setup.direction)
         features = setup.features + (
             dte,
             int(contract.series == "M"),
-            0 if future else (contract.strike / setup.spot - 1) * 1e4 * setup.direction,
-            (last[C] / setup.spot - int(future)) * 1e4,
+            (contract.strike / setup.spot - 1) * 1e4 * setup.direction,
+            last[C] / setup.spot * 1e4,
             log1p(last[V] / contract.lot),
             log1p(last[OI] / contract.lot) if isfinite(last[OI]) else np.nan,
             (last[C] / last[O] - 1) * 1e4,
             (last[H] - last[L]) / setup.spot * 1e4,
-            0 if future else (last[C] - intrinsic) / setup.spot * 1e4,
+            (last[C] - intrinsic) / setup.spot * 1e4,
         )
         result.append(Candidate(setup, contract, bucket, float(last[C]), tuple(map(float, features))))
     return result

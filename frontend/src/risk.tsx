@@ -1,17 +1,15 @@
 import { useState } from 'react'
 import { Check, Pause, Play, ShieldAlert, ShieldCheck, SlidersHorizontal, X } from 'lucide-react'
-import { amount, books, colour, finished, Settings, Tools } from './types'
+import { amount, colour, finished, Settings, Tools } from './types'
 import { Notice, Title } from './common'
 
 type NumberKey = Exclude<keyof Settings, 'cutoff' | 'include_expiry'>
 const fields: [NumberKey, string, string, string][] = [
-  ['capital', 'Starting capital', '₹', 'Applied separately to both accounts'],
+  ['capital', 'Starting capital', '₹', 'Shared by calls and puts'],
   ['per_trade', 'Planned loss per trade', '₹', 'Includes estimated exit costs'],
-  ['daily_loss', 'Daily loss threshold', '₹', 'Per book, including open P&L'],
+  ['daily_loss', 'Daily loss threshold', '₹', 'Includes open P&L'],
   ['max_lots', 'Maximum lots', 'lots', 'Whole lots only, up to 10'],
-  ['future_stop_pct', 'Futures stop', '%', 'From the futures entry price'],
   ['option_stop_pct', 'Options stop', '%', 'From the premium paid'],
-  ['margin_pct', 'Futures margin estimate', '%', 'When no per-lot margin is supplied'],
   ['slippage_ticks', 'Slippage per fill', 'ticks', 'Used on candle fills'],
   ['min_edge', 'Minimum predicted profit', '₹', 'Net of costs, per lot'],
   ['strike_steps', 'Strikes on each side', 'steps', '1 to 3 listed strikes from ATM'],
@@ -79,46 +77,40 @@ export function Limits({
 }
 export function Guards({ state: { paper: p }, control, busy }: Tools) {
   const idle = finished(p)
+  const a = p?.books.Options
+  const loss = Math.max(0, -(a?.total ?? 0))
   return (
     <section className="card stack">
       <div className="between">
         <h2>Session controls</h2>
         <ShieldCheck size={20} color="#087962" />
       </div>
-      <div className="stack slim">
-        {books.map((b) => {
-          const a = p?.books[b],
-            loss = Math.max(0, -(a?.total ?? 0))
-          return (
-            <div key={b} className="budget">
-              <div className="between">
-                <b>{b}</b>
-                <span>
-                  {a?.blocked
-                    ? 'Locked'
-                    : a?.pending
-                      ? 'Exit pending'
-                      : a
-                        ? amount(loss) + ' / ' + amount(p!.settings.daily_loss)
-                        : 'Idle'}
-                </span>
-              </div>
-              <div className="progress">
-                <i
-                  style={{
-                    width: Math.min(100, (loss / (p?.settings.daily_loss ?? 1)) * 100) + '%',
-                    background: loss ? '#e58765' : '#0a9577',
-                  }}
-                />
-              </div>
-              {a && (
-                <small>
-                  Session P&L <b className={colour(a.total)}>{amount(a.total, true, true)}</b>
-                </small>
-              )}
-            </div>
-          )
-        })}
+      <div className="budget">
+        <div className="between">
+          <b>Daily loss</b>
+          <span>
+            {a?.blocked
+              ? 'Locked'
+              : a?.pending
+                ? 'Exit pending'
+                : a
+                  ? amount(loss) + ' / ' + amount(p!.settings.daily_loss)
+                  : 'Idle'}
+          </span>
+        </div>
+        <div className="progress">
+          <i
+            style={{
+              width: Math.min(100, (loss / (p?.settings.daily_loss ?? 1)) * 100) + '%',
+              background: loss ? '#e58765' : '#0a9577',
+            }}
+          />
+        </div>
+        {a && (
+          <small>
+            Session P&L <b className={colour(a.total)}>{amount(a.total, true, true)}</b>
+          </small>
+        )}
       </div>
       <div className="row wrap">
         <button
@@ -151,7 +143,7 @@ export function Risk(t: Tools) {
     <>
       <Title
         title="Risk controls"
-        sub="Each account has its own balance, open position and loss budget."
+        sub="Calls and puts share one simulated balance and daily loss limit."
       />
       <div className="grid split align-start">
         <form
@@ -193,12 +185,12 @@ export function Risk(t: Tools) {
           <section className="card stack">
             <h2>Execution safeguards</h2>
             <p>
-              One position per account. The options account only buys calls or puts. The simulator
-              reserves the full premium or estimated futures margin.
+              The simulator buys one call or put position at a time. It checks the full premium and
+              estimated round-trip charges against available cash.
             </p>
             <p>
-              Entries are skipped if a whole lot exceeds the remaining risk budget. A breach locks that
-              account for the session.
+              Entries are skipped if a whole lot exceeds the remaining risk budget. Reaching the daily
+              loss limit locks both calls and puts for the session.
             </p>
             <Notice warn>
               Gaps, stale prices and illiquidity can push losses beyond a planned stop. These limits are

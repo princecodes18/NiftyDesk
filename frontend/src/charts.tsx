@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Maximize2 } from 'lucide-react'
-import { amount, Book, books, clock, colours, dateLabel, monthLabel, num, price, Report } from './types'
+import { amount, clock, colours, dateLabel, monthLabel, num, price, Report } from './types'
 import { Modal, Empty } from './common'
 
 type Line = { name: string; color: string; values: number[] }
@@ -252,21 +252,12 @@ export function LineChart({
 
 export function Equity({ report }: { report: Report }) {
   const [range, setRange] = useState('All')
-  const [visible, setVisible] = useState<Book[]>(books)
   const [large, setLarge] = useState(false)
   const len = range === 'All' ? 0 : -Number.parseInt(range) * 21
-  const plotted = useMemo(
-    () =>
-      books
-        .filter((b) => visible.includes(b) && report.accounts[b].trained)
-        .map((b) => ({
-          name: b,
-          color: colours[b],
-          values: report.accounts[b].curve.slice(len).map((x) => x.equity),
-        })),
-    [visible, report, len],
-  )
-  const x = report.accounts.Futures.curve.slice(len).map((d) => d.date)
+  const a = report.accounts.Options
+  const curve = useMemo(() => a.curve.filter((d) => !d.incomplete).slice(len), [a, len])
+  const plotted = [{ name: 'Options', color: colours.Options, values: curve.map((d) => d.equity) }]
+  const x = curve.map((d) => d.date)
   const panel = (expanded: boolean) => (
     <>
       <div className="between plot-head">
@@ -291,28 +282,16 @@ export function Equity({ report }: { report: Report }) {
         </div>
       </div>
       <div className="legend row">
-        {books.map((b) => (
-          <button
-            key={b}
-            aria-pressed={visible.includes(b)}
-            disabled={!report.accounts[b].trained}
-            onClick={() =>
-              setVisible(
-                visible.includes(b) && plotted.length > 1
-                  ? visible.filter((v) => v !== b)
-                  : Array.from(new Set([...visible, b])),
-              )
-            }
-          >
-            <i className="dot" style={{ background: colours[b] }} />
-            {b}
-          </button>
-        ))}
+        <span>
+          <i className="dot" style={{ background: colours.Options }} />
+          Options equity
+        </span>
+        {!!a.metrics.unresolved?.length && <small>Completed sessions only</small>}
       </div>
-      {plotted.length ? (
+      {a.trained && curve.length ? (
         <LineChart x={x} series={plotted} tall={expanded} anchor={report.settings.capital} />
       ) : (
-        <Empty title="Not enough model history" />
+        <Empty title={a.trained ? 'No completed sessions' : 'Not enough model history'} />
       )}
     </>
   )
@@ -328,11 +307,11 @@ export function Equity({ report }: { report: Report }) {
   )
 }
 export function Outcomes({ report }: { report: Report }) {
-  const [book, setBook] = useState<Book>(report.accounts.Options.trained ? 'Options' : 'Futures')
-  const a = report.accounts[book]
-  const winners = a.trades.filter((t) => t.net > 0),
-    losses = a.trades.filter((t) => t.net < 0)
-  const n = a.trades.length,
+  const [kind, setKind] = useState('All')
+  const trades = report.accounts.Options.trades.filter((t) => kind === 'All' || t.kind === kind)
+  const winners = trades.filter((t) => t.net > 0),
+    losses = trades.filter((t) => t.net < 0)
+  const n = trades.length,
     win = winners.length / Math.max(1, n),
     lose = losses.length / Math.max(1, n)
   const groups = [
@@ -355,13 +334,13 @@ export function Outcomes({ report }: { report: Report }) {
         <h2>Trade outcomes</h2>
         <label className="small-select">
           <select
-            aria-label="Trade outcomes account"
-            value={book}
-            onChange={(e) => setBook(e.target.value as Book)}
+            aria-label="Trade outcomes type"
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
           >
-            {books.map((b) => (
-              <option key={b}>{b}</option>
-            ))}
+            <option value="All">All options</option>
+            <option value="CE">Calls</option>
+            <option value="PE">Puts</option>
           </select>
           <ChevronDown size={13} />
         </label>

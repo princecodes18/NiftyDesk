@@ -14,10 +14,10 @@ from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
-from . import demo, feed
+from . import demo, feed, legacy
 from .backtest import Models, run_research
 from .dhan import DataError, SessionError, configured
-from .domain import BOOKS, IST, Day, Settings, minute_of
+from .domain import IST, Day, Settings, minute_of
 from .history import sync
 from .market import Market, read_parquet, write_parquet
 from .paper import Paper, initial, paper_view
@@ -30,7 +30,7 @@ class Cancelled(Exception):
 
 
 def has_position(state):
-    return state and any(b["order"] is not None for b in state["books"].values())
+    return bool(state and state["books"]["Options"]["order"] is not None)
 
 
 class Runtime:
@@ -52,10 +52,10 @@ class Runtime:
             db.execute("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, metadata TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS paper(id TEXT PRIMARY KEY, snapshot TEXT)")
-        self.settings = Settings(**self.read("settings", {}))
+        self.settings = Settings(**legacy.settings(self.read("settings", {})))
         self.current = self.read("current", "demo")
         self.report = self._report(self.current)
-        self.session = self.read("paper", None)
+        self.session = self._saved_paper("paper")
         if self.session and self.session["status"] not in ("finished", "incomplete"):
             if self.session["mode"] == "stream":
                 self.session.update(
@@ -63,9 +63,9 @@ class Runtime:
                     entries_paused=True,
                     message="Stream offline. Reconnect to receive executable quotes.",
                 )
-                for acct in self.session["books"].values():
-                    if acct["order"]:
-                        acct["pending"] = acct["pending"] or "Session interrupted"
+                acct = self.session["books"]["Options"]
+                if acct["order"]:
+                    acct["pending"] = acct["pending"] or "Session interrupted"
             else:
                 self.session["status"] = "paused"
         self._expire_offline(datetime.now(IST))
@@ -99,6 +99,20 @@ class Runtime:
                 "INSERT OR REPLACE INTO kv VALUES(?,?)", (key, json.dumps(value, allow_nan=False))
             )
 
+    def _saved_paper(self, key):
+        state = self.read(key, None)
+        if state and "Futures" in state["books"]:
+            # Persisting a resumed session replaces its journal entry. Retain
+            # the original mixed state before projecting the active account.
+            with closing(self.db()) as db, db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS legacy_paper(id TEXT PRIMARY KEY, snapshot TEXT)"
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO legacy_paper VALUES(?,?)", (state["id"], json.dumps(state))
+                )
+        return legacy.paper(state)
+
     def persist_session(self):
         if not self.session:
             return
@@ -123,7 +137,7 @@ class Runtime:
                 "trades": s["trades"],
                 "status": s["status"],
             }
-            for s in (json.loads(row[0]) for row in rows)
+            for s in (legacy.paper(json.loads(row[0])) for row in rows)
         ]
 
     def folder(self, run_id):
@@ -138,7 +152,7 @@ class Runtime:
         if not path.exists():
             raise ValueError("Research run does not exist.")
         with gzip.open(path, "rt", encoding="utf-8") as src:
-            return json.load(src)
+            return legacy.report(json.load(src))
 
     def state(self):
         with self.lock:
@@ -225,8 +239,12 @@ class Runtime:
 
     def csv_job(self, path):
         def load():
-            n = self.market.import_csv(path, self._progress)
-            return f"Imported {n} {'session' if n == 1 else 'sessions'} into local Parquet storage."
+            n, skipped = self.market.import_csv(path, self._progress)
+            suffix = f" Skipped {skipped:,} non-option contract rows." if skipped else ""
+            return (
+                f"Imported {n} {'session' if n == 1 else 'sessions'} into local Parquet storage."
+                + suffix
+            )
 
         return self._begin("import", load, lambda: path.unlink(missing_ok=True))
 
@@ -299,7 +317,7 @@ class Runtime:
 
     def _new_allowed(self):
         if has_position(self.session) and self.session["status"] != "incomplete":
-            raise ValueError("Close the current paper positions before starting another session.")
+            raise ValueError("Close the current paper position before starting another session.")
         if self.active_feed is not None:
             raise ValueError("Disconnect the current stream first.")
         if self.session and self.session["status"] == "playing":
@@ -318,17 +336,15 @@ class Runtime:
                 if report["source"] == "demo"
                 else read_parquet(self.folder(self.current) / "sessions" / (iso + ".parquet"))
             )
+            account = report["accounts"]["Options"]
             balances = {}
             if use_report:
-                for book, data in report["accounts"].items():
-                    before = [x for x in data["curve"] if x["date"] < iso]
-                    balances[book] = before[-1]["equity"] if before else cfg.capital
+                before = [x for x in account["curve"] if x["date"] < iso]
+                balances["Options"] = before[-1]["equity"] if before else cfg.capital
             state = initial(session, cfg, "replay", report["source"], self.current, speed, balances)
-            if use_report:
-                for book, data in report["accounts"].items():
-                    if any(u["date"] < iso for u in data["metrics"]["unresolved"]):
-                        state["books"][book]["blocked"] = True
-                        state["message"] = f"{book} suspended due to an earlier unresolved position."
+            if use_report and any(u["date"] < iso for u in account["metrics"]["unresolved"]):
+                state["books"]["Options"]["blocked"] = True
+                state["message"] = "Options suspended due to an earlier unresolved position."
             state.update(id=uuid.uuid4().hex, status="playing", use_report=use_report)
             self.engine = Paper(state, session, self._models(self.current))
             self.session = state
@@ -354,20 +370,19 @@ class Runtime:
             elif command == "pause_entries":
                 s["entries_paused"] = True
             elif command == "enable":
-                if any(acct["pending"] for acct in s["books"].values()):
-                    raise ValueError("Wait until all pending exits have an executable quote.")
+                if s["books"]["Options"]["pending"]:
+                    raise ValueError("Wait until the pending exit has an executable quote.")
                 s["entries_paused"] = False
             elif command == "flatten":
                 if self.engine:
                     self.engine.flatten(time.time())
                 else:
                     s["entries_paused"] = True
-                    for acct in s["books"].values():
-                        if acct["order"]:
-                            acct["pending"] = "Emergency exit"
+                    if has_position(s):
+                        s["books"]["Options"]["pending"] = "Emergency exit"
             elif command == "disconnect" and not replay:
                 if has_position(s):
-                    raise ValueError("Flatten the paper positions before disconnecting.")
+                    raise ValueError("Flatten the paper position before disconnecting.")
                 self.active_feed = None
                 s.update(status="offline", entries_paused=True, message="Stream disconnected.")
             else:
@@ -419,7 +434,7 @@ class Runtime:
             now = datetime.now(IST)
             iso = now.date().isoformat()
             self._expire_offline(now)
-            prior = self.read("stream", None)
+            prior = self._saved_paper("stream")
             reconnect = bool(prior and prior["date"] == iso)
             cfg = Settings(**prior["settings"]) if reconnect else self.settings
             if not reconnect or not self.session or self.session["id"] != prior["id"]:
@@ -429,9 +444,7 @@ class Runtime:
                     raise ValueError(
                         "Train on real market data before streaming. Demo models stay offline."
                     )
-                if self.report["test_end"] >= iso or not any(
-                    a["trained"] for a in self.report["accounts"].values()
-                ):
+                if self.report["test_end"] >= iso or not self.report["accounts"]["Options"]["trained"]:
                     raise ValueError("Choose a prior market-data run with enough training history.")
             if now.weekday() >= 5 or not 0 <= minute_of(now) < (
                 370 if reconnect and has_position(prior) else minute_of(cfg.cutoff)
@@ -454,18 +467,12 @@ class Runtime:
                     and prior["run_id"] == self.current
                     and prior["settings"]["capital"] == cfg.capital
                 )
-                balances = {}
-                if carry:
-                    for name in BOOKS:
-                        prev = prior["books"][name]
-                        balances[name] = round(prev["opening"] + prev["net"], 2)
+                prev = prior["books"]["Options"] if carry else None
+                balances = {"Options": round(prev["opening"] + prev["net"], 2)} if prev else {}
                 state = initial(Day(iso), cfg, "stream", "market", self.current, balances=balances)
-                if carry:
-                    for name in BOOKS:
-                        prev = prior["books"][name]
-                        if prev["order"] or prev.get("unresolved"):
-                            state["books"][name].update(blocked=True, unresolved=True)
-                state.update(id=uuid.uuid4().hex, message="Loading the NIFTY universe…")
+                if prev and (prev["order"] or prev.get("unresolved")):
+                    state["books"]["Options"].update(blocked=True, unresolved=True)
+                state.update(id=uuid.uuid4().hex, message="Loading the NIFTY option chain…")
                 self.session = state
             self.engine = None
             self.persist_session()
@@ -519,17 +526,17 @@ class Runtime:
                     stale = not index_fresh
                     if index_fresh:
                         s["last_tick"] = tape.last_index
-                    for account in s["books"].values():
-                        if account["order"]:
-                            from .execution import Order
+                    account = s["books"]["Options"]
+                    if account["order"]:
+                        from .execution import Order
 
-                            order = Order.load(account["order"])
-                            quote = self.engine.quotes.get(order.contract.key)
-                            if not quote or not quote.valid(now, -order.side, order.qty):
-                                stale = True
-                                if not quote or now - quote.timestamp > 15:
-                                    account["pending"] = account["pending"] or "Feed interruption"
-                                    s["entries_paused"] = True
+                        order = Order.load(account["order"])
+                        quote = self.engine.quotes.get(order.contract.key)
+                        if not quote or not quote.valid(now, -order.side, order.qty):
+                            stale = True
+                            if not quote or now - quote.timestamp > 15:
+                                account["pending"] = account["pending"] or "Feed interruption"
+                                s["entries_paused"] = True
                     s.update(
                         status="stale" if stale else "streaming",
                         message="Waiting for fresh price and depth." if stale else "",
@@ -564,9 +571,8 @@ class Runtime:
                             entries_paused=True,
                             message="Feed lost. Reconnecting with entries paused.",
                         )
-                        for account in self.session["books"].values():
-                            if account["order"]:
-                                account["pending"] = "Feed interruption"
+                        if has_position(self.session):
+                            self.session["books"]["Options"]["pending"] = "Feed interruption"
                         self.persist_session()
                     if trial == 3:
                         raise DataError(

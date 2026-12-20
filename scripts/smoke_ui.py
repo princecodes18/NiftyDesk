@@ -30,7 +30,7 @@ def exercise(page, url, exports):
     def nav(name):
         page.get_by_role("link", name=name, exact=True).click()
 
-    expect(page.locator("h1")).to_have_text("Portfolio overview", timeout=14000)
+    expect(page.locator("h1")).to_have_text("Options overview", timeout=14000)
     page.evaluate("document.fonts.ready")
     btn("3M").click()
     expect(btn("3M")).to_have_attribute("aria-pressed", "true")
@@ -39,7 +39,11 @@ def exercise(page, url, exports):
     btn("Expand equity curve").click()
     expect(page.locator("dialog")).to_be_visible()
     page.keyboard.press("Escape")
-    page.get_by_label("Trade outcomes account").select_option("Futures")
+    expect(page.locator(".account")).to_have_count(1)
+    expect(page.locator(".option-mix")).to_contain_text("Calls vs puts")
+    for kind in ("CE", "PE", "All"):
+        page.get_by_label("Trade outcomes type").select_option(kind)
+        expect(page.locator(".donut")).to_be_visible()
     page.locator(".instrument").first.click()
     expect(page.locator("dialog")).to_contain_text("Planned risk")
     btn("Close").click()
@@ -60,6 +64,8 @@ def exercise(page, url, exports):
     assert len(exported) > 5 and all(' CE"' in row for row in exported[1:])
 
     nav("Risk")
+    expect(page.get_by_label("Options stop", exact=True)).to_have_value("20")
+    assert "margin" not in page.locator("body").inner_text().lower()
     page.get_by_label("Planned loss per trade", exact=True).fill("4800")
     btn("Save settings").click()
     expect(page.locator(".toast")).to_contain_text("Settings saved")
@@ -69,12 +75,15 @@ def exercise(page, url, exports):
     btn("Open market data").click()
     btn("Dhan API").click()
     expect(btn("Sync market data")).to_be_disabled()
+    assert "futures" not in page.locator("dialog").inner_text().lower()
     btn("CSV import").click()
     page.locator("input[type=file]").set_input_files(str(ROOT / "examples" / "minute-format.csv"))
     btn("Import candles").click()
     expect(page.locator(".job")).to_contain_text("Imported", timeout=15000)
     btn("Open market data").click()
     expect(page.locator("dialog")).to_contain_text("1 session")
+    expect(page.locator("dialog")).to_contain_text("Puts")
+    assert "FUT" not in page.locator("dialog").inner_text()
     btn("Close").click()
 
     nav("Signals")
@@ -86,7 +95,7 @@ def exercise(page, url, exports):
     btn("Pause entries").click()
     expect(btn("Enable entries")).to_be_visible()
     btn("Exit all").click()
-    expect(page.get_by_text("No open position", exact=True)).to_have_count(2)
+    expect(page.get_by_text("No open position", exact=True)).to_have_count(1)
 
     nav("Backtest")
     page.get_by_label("Start date", exact=True).fill("2026-10-01")
@@ -104,6 +113,7 @@ def exercise(page, url, exports):
             expect(page).to_have_title(name + " · NiftyDesk")
             page.evaluate("() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
             assert page.evaluate("document.body.scrollWidth<=window.innerWidth"), (name, width)
+            assert "futures" not in page.locator("body").inner_text().lower(), name
     assert not errors, errors
     print(
         "Dashboard smoke passed. All six views, five viewport sizes, trade details, filtered CSV, "

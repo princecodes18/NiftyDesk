@@ -1,6 +1,6 @@
-# NiftyDesk
+# NiftyDesk · NIFTY 50 options
 
-A local NIFTY 50 research and paper trading dashboard. Test long or short index futures independently from buying calls or puts. The server has **no broker order routes**. Historical results and live fills are simulations.
+NiftyDesk is a local dashboard for **buying NIFTY 50 calls and puts**. The NIFTY 50 index provides the 1, 5 and 15-minute signals. A single model ranks eligible options, and a single simulated account handles both directions. The app supports backtesting, historical replay and paper trading on Dhan quotes. **It cannot place broker orders.**
 
 > **Keep your Dhan account private.** Revoke any access token shared in chat, email or code. Generate a fresh one on [Dhan Web](https://web.dhan.co/) under **Profile → Trading & Data APIs**. Use it only at the private terminal prompt on your own computer. You do not need a token for the demo, file imports or replay.
 
@@ -18,11 +18,19 @@ A local NIFTY 50 research and paper trading dashboard. Test long or short index 
 
 If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The application binds to IPv4 loopback. Keep it on a private, trusted computer. Do not expose it through a public tunnel or proxy.
 
+## Update an existing VS Code checkout
+
+1. Stop the app with **Ctrl+C**. Back up your private `data/` folder or the directory selected by `NIFTYDESK_HOME`.
+2. Open your existing repository folder in VS Code. In the integrated terminal, check `git status`. Save any local code edits before updating. On `main` run `git pull --ff-only origin main`.
+3. Restart with the same command and data directory, then reload the browser. The checked-in web client includes the new dashboard. No Node build or reimport is needed.
+
+The app keeps your options balance, limits, saved runs, candles and journal entries. It ignores futures in old mixed files, including positions, trades, models and risk settings. A mixed CSV can be reused as-is. A futures-only file cannot create a market session. Older results open as options-only views. Start a new backtest to include changed data or use the latest diagnostics. See [upgrading local data](docs/DATA.md#contract-files-and-upgrades).
+
 ## Try the bot without a broker
 
-![NiftyDesk dashboard showing the two independent accounts in the synthetic demo](docs/overview.png)
+![NiftyDesk dashboard showing the options account and a calls versus puts breakdown for the synthetic demo](docs/overview.png)
 
-1. **Overview** shows the two independent accounts and the selected historical study. The included run covers 521 **artificial** weekday sessions from December 2024 through November 2026. Its trades say nothing about expected NSE returns.
+1. **Overview** shows one options balance, its equity curve, and the trade count, win rate and net P&L for calls and puts. Filter **Trade outcomes** by option type. The included run covers 521 **artificial** weekday sessions from December 2024 through November 2026. Its trades say nothing about expected NSE returns.
 2. **Signals → Session replay → Start replay** advances through the final evaluation window. Try 30 November 2026 at 5 simulated minutes per second. **Pause replay** and **Step 1m** inspect decisions. **Pause entries** leaves exits active. **Exit all** requests simulated exits and pauses new entries.
 3. **Options** switches between the model's chosen strikes and independent ATM, ITM and OTM tests. Filter calls, puts, weekly or monthly series and expiry days. The three standalone tests can overlap. Avoid adding their P&Ls together.
 4. **Journal** lets you select a backtest or a saved paper session, filter trades and export CSV. Select an instrument for the setup, stop, forecast, fill, fees and exit reason.
@@ -32,37 +40,36 @@ If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The app
 
 1. Click the data badge in the header, or **Backtest → Market data**. Use **CSV import** for your one-minute index and exact contract files. The [data guide](docs/DATA.md) lists the columns and explains how to fill gaps.
 2. For Dhan, start with `--dhan`. Both prompts are hidden. In **Market data → Dhan API**, verify access, then sync a few prior trading days before requesting a long period. An active Data API subscription is required. **Verify access** checks authentication. The data requests check actual coverage.
-3. Check **Local data → Warnings only**. Dhan documents intraday history for active instruments. Its separate expired options feed uses rolling strikes. Expired futures and gaps in fixed-strike option paths may require CSV imports. The bot never substitutes the index for futures or invents a missing fill.
+3. Check **Local data → Warnings only**. Dhan documents intraday history for active instruments. Its separate expired options feed uses rolling strikes. A held option can move outside the downloaded strike range. Check that exact strike and expiry throughout the trade. Use a wider download range or import verified one-minute candles for missing contracts.
 4. In **Backtest**, select **Local market data**, choose dates, review settings, then **Run backtest**. Target two years of complete sessions. Shorter samples are labelled exploratory. Review the holdout, double-slippage comparison and coverage before interpreting performance. A successful run alone does not establish an edge.
 5. For streaming **paper** trades, select a trained market-data run in **Saved runs**. Use **Signals → Dhan feed → Connect paper feed** during a regular NSE weekday session. The app refuses the built-in synthetic model. Keep the local server awake and connected. A disconnected stream has no executable prices.
 
 ### If only the index has data
 
-Open **Market data → Local data → Retry missing derivatives**. Pick a saved date in **Through**. Use **Check NSE files** to verify the contracts and **Test Dhan candles** to check each feed. If the NSE download fails, **Import reference pack** accepts a current NiftyDesk pack or an original NSE F&O bhavcopy ZIP for a supported date. Choose **Sync missing derivatives**, check coverage, then run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains expiry-day corrections, skipped requests, empty responses and CSV fallback.
+Open **Market data → Local data → Retry missing options**. Pick a saved date in **Through**. Use **Check NSE files** to verify the contracts and **Test Dhan candles** to check each feed. If the NSE download fails, **Import reference pack** accepts a current NiftyDesk pack or an original NSE F&O bhavcopy ZIP for a supported date. Choose **Sync missing options**, check coverage, then run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains expiry-day corrections, skipped requests, empty responses and CSV fallback.
 
 ## Starting assumptions
 
 | Setting | Default |
 |---|---|
-| Simulated starting cash | ₹5,00,000 in each of two independent books |
+| Simulated starting cash | ₹5,00,000 shared by calls and puts |
 | Planned loss per trade | ₹5,000 including estimated costs |
-| Daily loss threshold | ₹10,000 per account including open P&L |
-| Exposure | One position and at most one whole lot per account |
-| Futures | Front monthly, long or short, 0.20% stop |
+| Daily loss threshold | ₹10,000 including open P&L |
+| Exposure | One long option position and at most one whole lot |
 | Options | Buy CE on a bullish setup or PE on a bearish one, 20% premium stop |
 | Selection | Closest weekly or monthly expiry, including expiry day, ATM and one strike either side |
 | Signal | 15-minute direction, preceding 5-minute range, confirmed 1-minute breakout |
 | Timing | India Standard Time, no new entries from 15:05, scheduled exit at 15:20 |
 | Execution | ₹20 brokerage per executed order and one adverse tick per candle fill |
-| Futures margin | Supplied per-lot margin or a 20% notional estimate |
+| Cash required | Full option premium plus estimated round-trip fees |
 
-Loss limits are fixed rupee amounts. At the starting balance they are 1% and 2%. Changing capital does not rescale them. Both books can lose money on the same underlying move. Gaps, thin order books, stale quotes and slippage can take a loss beyond the planned amount. The margin estimate is not a broker SPAN calculation. Review [methodology and limitations](docs/METHOD.md) before relying on the results.
+Loss limits are fixed rupee amounts. At the starting balance they are 1% and 2%. Changing capital does not rescale them. A daily loss lock stops entries in both calls and puts. Gaps, thin order books, stale quotes and slippage can take a loss beyond the planned amount. Review [methodology and limitations](docs/METHOD.md) before relying on the results.
 
 ## Local storage and restart
 
 - The default `data/` directory contains SQLite state, Parquet candles, saved reports and frozen replay data. Set `NIFTYDESK_HOME` to an absolute private folder before starting to use another location. Back up the entire directory with the server stopped. Use one server per data directory.
-- Replay restarts paused. Streaming restarts disconnected, with entries paused and open positions queued for exit. Same-day reconnection retains the prior model, settings, positions and loss locks, including after a replay. A new trading day carries closed balances for the same market report and starting capital. A different report or capital starts a new series on the next day.
-- An unpriced exit stays unresolved. Affected results are incomplete. Inspect the journal and repair historical gaps before rerunning. An unpriced stream position locks that book in subsequent sessions of the same series.
+- Replay restarts paused. Streaming restarts disconnected, with entries paused and open positions queued for exit. Same-day reconnection retains the prior model, settings, positions and loss locks, including after a replay. A new trading day carries the closed balance for the same market report and starting capital. A different report or capital starts a new series on the next day.
+- An unpriced exit stays unresolved. Affected results are incomplete. Inspect the journal and repair historical gaps before rerunning. An unpriced stream position locks the account in subsequent sessions of the same series.
 - Dhan credentials are read from the private prompt or inherited `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` environment variables. They are not stored in the dashboard or its database. The application never asks for your PIN or TOTP. For a replacement token, restart with `--dhan`. A long sync can be resumed.
 - A simulation may also use your own synthetic CSV. The label **Local market data** identifies the import source. You are responsible for checking the origin and quality of your files.
 

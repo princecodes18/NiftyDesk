@@ -42,25 +42,25 @@ def test_csv_to_parquet_reopen_update_and_atomic_validation(tmp_path):
     rows.append(
         {
             **index_row(16),
-            "kind": "FUT",
+            "kind": "PE",
+            "strike": 23000,
             "expiry": "2026-04-28",
             "series": "M",
             "lot_size": "65",
-            "tick_size": 0.1,
-            "margin": 175000,
+            "tick_size": 0.05,
             "volume": 130,
         }
     )
     path = tmp_path / "test.csv"
-    assert m.import_csv(csv_file(path, rows)) == 1
-    assert m.overview()[0]["bars"] == {"INDEX": 2, "FUT": 1, "CE": 0, "PE": 0}
+    assert m.import_csv(csv_file(path, rows)) == (1, 0)
+    assert m.overview()[0]["bars"] == {"INDEX": 2, "CE": 0, "PE": 1}
     session = Market(tmp_path).get("2026-04-02")
     assert np.isnan(session.index[2]).all()
-    fut = session.contracts["2026-04-28/FUT/0"]
-    assert fut.margin == 175000 and fut.lot == 65
+    put = session.contracts["2026-04-28/PE/23000"]
+    assert put.strike == 23000 and put.lot == 65
     m.import_csv(csv_file(path, [index_row(16, 23500)]))
     assert m.get(session.date).index[1, C] == 23500
-    assert m.get(session.date).bars[fut.key][1, V] == 130
+    assert m.get(session.date).bars[put.key][1, V] == 130
     for bad in [
         [index_row(15), index_row(15)],
         [{**index_row(15), "high": 1}],
@@ -120,9 +120,10 @@ def test_instrument_master_has_correct_size_and_segment():
         "NSE,BANKNIFTY,FUTIDX,2025-12-30,XX,-0.01,30.0,10.0000,M,104\n"
     )
     rows = parse_instruments(text, "2025-12-22")
-    assert len(rows) == 4 and rows[0].lot == 75 and rows[1].lot == 65
-    assert rows[0].tick == 0.10 and rows[-1].tick == 0.05
-    assert rows[2].security_id == "102"
+    assert [(c.kind, c.security_id) for c in rows] == [("CE", "102"), ("PE", "103")]
+    assert all(c.tick == 0.05 and c.lot == 75 for c in rows)
+    with pytest.raises(DataError):
+        parse_instruments(text.replace(",PE,", ",CE,"), "2025-12-22")
 
 
 def reference_data():
@@ -141,21 +142,21 @@ def reference_data():
 
 def test_nse_dated_contracts_and_no_futures_substitution():
     ref = reference_data()
-    assert [x["series"] for x in ref["contracts"]] == ["M", "W", "M"]
-    assert ref["contracts"][0]["tick"] == 0.1
+    assert [x["series"] for x in ref["contracts"]] == ["W", "M"]
+    assert ref["contracts"][0]["tick"] == 0.05
     day = Day("2026-04-02")
 
     class Client:
         def history(self, *_):
-            return rolling(day.date, [50], [0])  # unrelated recycled contract
+            pytest.fail("No direct contract requests for expired options")
 
         def rolling(self, *_):
             return rolling(day.date, [90], [23000])
 
-    _fetch_day(Client(), day, ref, 1, lambda *_: None, "2026-09-01", ["Futures", "Options"])
+    _fetch_day(Client(), day, ref, 1, lambda *_: None, "2026-09-01")
     assert "2026-04-28/FUT/0" not in day.bars
     assert day.bars["2026-04-07/PE/23000"][0, C] == 90
-    assert any("mismatch" in msg for msg in day.notes)
+    assert not any("mismatch" in msg for msg in day.notes)
 
 
 def test_dhan_request_allowlist_token_redaction_and_no_redirect(monkeypatch):
@@ -191,7 +192,7 @@ def test_dhan_request_allowlist_token_redaction_and_no_redirect(monkeypatch):
 
 def test_live_wire_format_ohlc_staleness_and_duplicates():
     d = Day("2026-04-02")
-    c = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M", "66691")
+    c = Contract("CE", "2026-04-28", 23000, 65, 0.05, "M", "66691")
     d.add(c)
     tape = LiveTape(d, Settings())
     timestamp = int(stamp(d.date, 10).timestamp())
@@ -246,13 +247,14 @@ def test_end_to_end_sync_checks_coverage_resumes_and_keeps_imported_rows(monkeyp
         def history(self, contract, begin, end):
             assert begin == end == iso
             requests.append(contract.kind)
-            if contract.kind == "FUT" and not settled[0]:
-                raise DataError("Missing expired instrument")
+            assert contract == INDEX
             return rolling(iso, [23001] * 375, [0] * 375)
 
         def rolling(self, when, series, kind, offset):
             assert when == iso and series == "W"
             requests.append((kind, offset))
+            if kind == "CE" and not settled[0]:
+                raise DataError("Missing option candles")
             if offset:
                 return {}
             return rolling(iso, [83] * 375, [23000] * 375)
@@ -263,18 +265,16 @@ def test_end_to_end_sync_checks_coverage_resumes_and_keeps_imported_rows(monkeyp
     m.import_csv(csv_file(tmp_path / "partial.csv", [index_row(15)]))
 
     def sync():
-        return history.sync(
-            m, iso, iso, products=["Futures", "Options"], depth=1, resume=True, progress=lambda *_: None
-        )
+        return history.sync(m, iso, iso, depth=1, resume=True, progress=lambda *_: None)
 
     assert "1 with coverage warnings" in sync()
-    assert m.overview()[0]["priced"] == {"INDEX": 366, "FUT": 0, "CE": 366, "PE": 366}
+    assert m.overview()[0]["priced"] == {"INDEX": 366, "CE": 0, "PE": 366}
     assert len([v for v in requests if isinstance(v, tuple)]) == 6
     assert m.get(iso).index[0, C] == 23000
     assert m.get(iso).index[1, C] == 23001
     settled[0] = True
     assert "0 with coverage warnings" in sync()
-    assert m.get(iso).bars["2026-04-28/FUT/0"][367, C] == 23001
+    assert m.overview()[0]["priced"] == {"INDEX": 366, "CE": 366, "PE": 366}
     assert m.get(iso).bars[call.key][372, C] == 83
     n = len(requests)
     assert "0 sessions saved" in sync()

@@ -47,21 +47,21 @@ def parse_instruments(text: str, iso: str):
     for row in csv.DictReader(io.StringIO(text.lstrip("\ufeff"))):
         if row["UNDERLYING_SYMBOL"] != "NIFTY" or row["EXCH_ID"] != "NSE":
             continue
-        if row["INSTRUMENT"] not in ("FUTIDX", "OPTIDX") or row["SM_EXPIRY_DATE"] < iso:
+        if row["INSTRUMENT"] != "OPTIDX" or row["SM_EXPIRY_DATE"] < iso:
             continue
-        fut = row["INSTRUMENT"] == "FUTIDX"
         contract = Contract(
-            "FUT" if fut else row["OPTION_TYPE"],
+            row["OPTION_TYPE"],
             row["SM_EXPIRY_DATE"],
-            0 if fut else int(float(row["STRIKE_PRICE"])),
+            int(float(row["STRIKE_PRICE"])),
             int(float(row["LOT_SIZE"])),
             float(row["TICK_SIZE"]) / 100,
             row["EXPIRY_FLAG"],
             row["SECURITY_ID"],
         )
         instruments.append(contract)
-    if not {x.kind for x in instruments}.issuperset({"FUT", "CE", "PE"}):
-        raise DataError("The instrument list does not contain a complete NIFTY universe.")
+    expiry = min((c.expiry for c in instruments), default=None)
+    if {c.kind for c in instruments if c.expiry == expiry} != {"CE", "PE"}:
+        raise DataError("The nearest NIFTY option expiry needs both calls and puts.")
     return instruments
 
 
@@ -155,9 +155,7 @@ class Dhan:
             {
                 "securityId": contract.security_id,
                 "exchangeSegment": "IDX_I" if contract.kind == "INDEX" else "NSE_FNO",
-                "instrument": {"INDEX": "INDEX", "FUT": "FUTIDX", "CE": "OPTIDX", "PE": "OPTIDX"}[
-                    contract.kind
-                ],
+                "instrument": {"INDEX": "INDEX", "CE": "OPTIDX", "PE": "OPTIDX"}[contract.kind],
                 "interval": "1",
                 "oi": "false" if contract.kind == "INDEX" else "true",
                 "fromDate": start,
@@ -166,6 +164,8 @@ class Dhan:
         )
 
     def rolling(self, iso, series, kind, offset):
+        if kind not in ("CE", "PE") or series not in ("W", "M"):
+            raise ValueError("Rolling requests require weekly or monthly calls or puts.")
         name = "ATM" + (f"{offset:+d}" if offset else "")
         response = self._read(
             "charts/rollingoption",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import json
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -55,7 +56,7 @@ class Command(Strict):
 class SyncRequest(Strict):
     start: date
     end: date
-    products: set[Literal["Futures", "Options"]] = Field(min_length=1)
+    products: set[Literal["Options"]] = Field(default_factory=lambda: {"Options"}, min_length=1)
     depth: int = Field(default=3, ge=1, le=10)
     resume: bool = True
     repair_only: bool = False
@@ -128,14 +129,15 @@ def create_app(root: Path | None = None):
     @app.get("/api/report")
     def report(request: Request):
         rt = app.state.runtime
-        key = rt.current
-        zipped = (rt.folder(key) / "report.json.gz").read_bytes()
+        # Never send an older mixed run straight from disk. The in-memory
+        # report is its options-only view, including the original option fills.
+        with rt.lock:
+            key, data = rt.current, rt.report
+        payload = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
         headers = {"X-Run": key, "Vary": "Accept-Encoding"}
         if "gzip" in request.headers.get("accept-encoding", ""):
             headers["Content-Encoding"] = "gzip"
-            payload = zipped
-        else:
-            payload = gzip.decompress(zipped)
+            payload = gzip.compress(payload, compresslevel=1, mtime=0)
         return Response(payload, media_type="application/json", headers=headers)
 
     @app.get("/api/runs")
@@ -163,14 +165,14 @@ def create_app(root: Path | None = None):
     @app.get("/api/trades.csv")
     def journal(
         scope: Literal["model", "ATM", "ITM", "OTM", "paper"] = "model",
-        book: Literal["Futures", "Options", "all"] = "all",
+        book: Literal["Options", "all"] = "all",
     ):
         rt = app.state.runtime
         report = rt.report
         if scope == "paper":
             trades = [t for item in rt.paper_history() for t in item["trades"]]
         elif scope == "model":
-            trades = [t for acc in report["accounts"].values() for t in acc["trades"]]
+            trades = report["accounts"]["Options"]["trades"]
         else:
             trades = report["shadows"][scope]["trades"]
         fields = [

@@ -41,61 +41,54 @@ def test_signal_uses_only_completed_bars_and_actual_next_open():
     assert setup_at(d, 16, cfg) is None
 
 
-def test_loss_budget_whole_lots_margin_and_stop_fill():
+def test_loss_budget_whole_lots_premium_and_stop_fill():
     cfg = Settings(max_lots=3)
-    c = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M")
+    call = Contract("CE", "2026-04-07", 24000, 65, 0.05, "W")
 
     def buy(cash, today):
-        return size_order(c, "2026-04-02", 30, 1, "", 25000, cfg, cash=cash, today=today)
+        return size_order(call, "2026-04-02", 30, 1, "ATM", 200, cfg, cash=cash, today=today)
 
     order, _ = buy(500000, 0)
-    assert order.qty == 65 and order.entry == 25000.1
+    assert order.qty == 65 and order.entry == 200.05
     assert 0 < order.risk <= 5000
+    assert order.required > order.entry * order.qty
     assert close_order(order, 41, order.stop, "Stop loss", cfg)["net"] == -order.risk
-    assert buy(50000, 0)[1] == "Insufficient margin"
+    assert buy(order.required - 0.01, 0)[1] == "Insufficient premium"
+    assert buy(order.required, 0)[0] == order
     assert buy(500000, -9500)[0] is None
     assert buy(500000, -10000)[1] == "Daily loss limit"
     assert buy(500000, 5000)[0].qty == 65
-    assert (
-        size_order(
-            Contract("CE", "2026-04-07", 24000, 65, 0.05, "W"),
-            "2026-04-02",
-            15,
-            1,
-            "ATM",
-            100,
-            cfg,
-            cash=3000,
-            today=0,
-        )[1]
-        == "Insufficient premium"
-    )
 
 
-def test_short_futures_and_long_put():
+def test_only_long_directional_options_are_allowed():
     cfg = Settings()
-    fut = Contract("FUT", "2026-04-28", 0, 65, 0.1, "M")
-    put = Contract("PE", "2026-04-07", 24000, 65, 0.05, "W")
-    a, _ = size_order(fut, "2026-04-02", 15, -1, "", 24500, cfg, cash=500000, today=0)
-    b, _ = size_order(put, "2026-04-02", 15, -1, "ATM", 100, cfg, cash=500000, today=0)
-    assert a.side == -1 and b.side == 1 and a.stop > a.entry and b.stop < b.entry
-    assert close_order(a, 25, 24400, "Session close", cfg)["net"] > 0
-    assert close_order(b, 25, 125, "Session close", cfg)["net"] > 0
-    with pytest.raises(ValueError, match="directional"):
-        size_order(put, "2026-04-02", 15, 1, "ATM", 100, cfg, cash=500000, today=0)
+    with pytest.raises(ValueError, match="instrument"):
+        Contract("FUT", "2026-04-28", 0, 65, 0.1, "M")
+    for kind, direction in (("CE", 1), ("PE", -1)):
+        option = Contract(kind, "2026-04-07", 24000, 65, 0.05, "W")
+        order, _ = size_order(
+            option, "2026-04-02", 15, direction, "ATM", 100, cfg, cash=500000, today=0
+        )
+        assert order.side == 1 and order.stop < order.entry
+        trade = close_order(order, 25, 125, "Session close", cfg)
+        assert trade["net"] > 0 and trade["side"] == "Long"
+        with pytest.raises(ValueError, match="Buy calls"):
+            size_order(option, "2026-04-02", 15, -direction, "ATM", 100, cfg, cash=500000, today=0)
 
 
 def test_fee_schedule_and_adverse_ticks():
-    assert charges("2024-09-30", "FUT", 1000000, 1000000, 20)["stt"] == 125
-    assert charges("2024-10-01", "FUT", 1000000, 1000000, 20)["stt"] == 200
+    with pytest.raises(ValueError, match="calls and puts"):
+        charges("2026-04-01", "FUT", 1000000, 1000000, 20)
+    assert charges("2024-09-30", "CE", 1000000, 1000000, 20)["stt"] == 625
+    assert charges("2024-10-01", "PE", 1000000, 1000000, 20)["stt"] == 1000
     assert charges("2026-03-31", "CE", 10000, 10000, 20)["stt"] == 10
     assert charges("2026-04-01", "PE", 10000, 10000, 20)["stt"] == 15
-    assert charges("2026-04-01", "FUT", 1000000, 1000000, 20) == {
-        "stt": 500,
-        "stamp": 20,
-        "exchange_ipft": 36.60,
+    assert charges("2026-04-01", "CE", 1000000, 1000000, 20) == {
+        "stt": 1500,
+        "stamp": 30,
+        "exchange_ipft": 710.60,
         "sebi": 2,
-        "gst": 14.15,
+        "gst": 135.47,
         "brokerage": 40,
     }
     assert fill_price(100.021, 1, 0.05, 1) == 100.1
@@ -107,27 +100,30 @@ def test_fee_schedule_and_adverse_ticks():
 
 def test_strikes_respect_call_put_direction_expiry_and_lot_changes():
     d = Day("2025-12-22")
-    for expiry, lot in (("2025-12-30", 75), ("2026-01-27", 65)):
-        d.add(Contract("FUT", expiry, 0, lot, 0.1, "M"))
     for kind in ["CE", "PE"]:
         for strike in [24000, 24050, 24100]:
             d.add(Contract(kind, "2025-12-23", strike, 75, 0.05, "W"))
+            d.add(Contract(kind, "2026-01-27", strike, 65, 0.05, "M"))
     listed = d.listed(Settings())
-    assert listed[0].expiry == "2025-12-30" and listed[0].lot == 75
-    assert [(c.strike, b) for c, b in universe(listed, 24053, 1)][1:] == [
+    assert {(c.expiry, c.lot) for c in listed[0].values()} == {("2025-12-23", 75)}
+    assert [(c.strike, b) for c, b in universe(listed, 24053, 1)] == [
         (24050, "ATM"),
         (24000, "ITM"),
         (24100, "OTM"),
     ]
-    assert [(c.strike, b) for c, b in universe(listed, 24053, -1)][1:] == [
+    assert [(c.strike, b) for c, b in universe(listed, 24053, -1)] == [
         (24050, "ATM"),
         (24100, "ITM"),
         (24000, "OTM"),
     ]
     day = synthetic_day("2026-11-24")
-    assert day.listed(Settings())[0].expiry == day.date
-    assert day.listed(Settings(include_expiry=False))[0] is None
-    assert not day.listed(Settings(include_expiry=False))[1]
+    assert {c.expiry for c in day.listed(Settings())[0].values()} == {day.date}
+    assert day.listed(Settings(include_expiry=False)) == ({}, [])
+    expiry_day = Day("2025-12-23")
+    for option in d.contracts.values():
+        if option.kind != "INDEX":
+            expiry_day.add(option)
+    assert expiry_day.listed(Settings(include_expiry=False)) == ({}, [])
 
 
 def test_cutoff_and_earlier_scheduled_exit():
@@ -164,7 +160,25 @@ def test_gap_stop_and_missing_exit_block():
     ledger = Ledger("Options", cfg)
     ledger.session(d.date, events, False)
     assert ledger.unresolved and not ledger.trades
+    assert ledger.unresolved[0]["gap_time"] == "09:35"
     assert ledger.curve[0]["incomplete"]
+
+
+def test_zero_volume_at_exit_records_an_unpriced_minute_and_excludes_target():
+    day = toy_day()
+    cfg = Settings()
+    bars = day.bars["2026-04-07/CE/24000"]
+    bars[day.cutoff(cfg), 4] = 0
+    events, _ = build_day(day, cfg)
+    sample = events[0][1][0]
+    assert sample.target is None
+    sample.score = 10
+    for variant in ("model", "stress", "momentum"):
+        ledger = Ledger("Options", cfg, variant)
+        ledger.session(day.date, events, True)
+        assert ledger.unresolved[0]["time"] == "09:31"
+        assert ledger.unresolved[0]["gap_time"] == "15:20"
+        assert not ledger.trades
 
 
 def test_no_rank_by_future_fill_availability():

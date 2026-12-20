@@ -9,6 +9,7 @@ from niftydesk.runtime import Runtime
 def verify(root: Path):
     desk = Runtime(root)
     report = desk.report
+    assert set(report["accounts"]) == {"Options"}
     fields = [
         "date",
         "contract",
@@ -42,6 +43,8 @@ def verify(root: Path):
         for _ in range(desk.session["cutoff"] + 1):
             desk.engine.step()
         assert desk.session["status"] == "finished", iso
+        assert set(desk.session["books"]) == {"Options"}
+        assert all(t["kind"] in ("CE", "PE") and t["side"] == "Long" for t in desk.session["trades"])
         for name, account in report["accounts"].items():
             expected = [identity(t) for t in account["trades"] if t["date"] == iso]
             actual = [identity(t) for t in desk.session["trades"] if t["book"] == name]
@@ -53,7 +56,7 @@ def verify(root: Path):
     desk.stop()
     assert sessions and trades
     print(
-        f"Reconciled all {trades} trades and both daily balances across {sessions} synthetic holdout sessions."
+        f"Reconciled all {trades} trades and daily options balances across {sessions} synthetic holdout sessions."
     )
 
 

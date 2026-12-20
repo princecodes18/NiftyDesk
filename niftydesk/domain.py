@@ -19,9 +19,9 @@ IST = ZoneInfo("Asia/Kolkata")
 OPEN = 9 * 60 + 15
 MINUTES = 15 * 60 + 45 - OPEN  # NSE F&O data capacity. Use the effective close for shorter days.
 O, H, L, C, V, OI = range(6)
-BOOKS = ("Futures", "Options")
+BOOKS = ("Options",)
 BUCKETS = ("ATM", "ITM", "OTM")
-KINDS = ("INDEX", "FUT", "CE", "PE")
+KINDS = ("INDEX", "CE", "PE")
 
 
 def clock(minute: int) -> str:
@@ -47,9 +47,7 @@ class Settings(Strict):
     capital: float = Field(500000, ge=1000, le=1e9)
     per_trade: float = Field(5000, gt=0, le=1e7)
     daily_loss: float = Field(10000, gt=0, le=1e8)
-    future_stop_pct: float = Field(0.2, gt=0, le=10)
     option_stop_pct: float = Field(20, gt=0, le=100)
-    margin_pct: float = Field(20, ge=1, le=100)
     max_lots: int = Field(1, ge=1, le=10)
     slippage_ticks: int = Field(1, ge=0, le=50)
     min_edge: float = Field(0, ge=0, le=100000)
@@ -69,30 +67,24 @@ class Settings(Strict):
 
 @dataclass(frozen=True, slots=True)
 class Contract:
-    kind: Literal["INDEX", "FUT", "CE", "PE"]
+    kind: Literal["INDEX", "CE", "PE"]
     expiry: str = ""
     strike: int = 0
     lot: int = 1
     tick: float = 0.05
     series: str = ""
     security_id: str = ""
-    margin: float = 0.0  # optional historical INR margin per futures lot
 
     def __post_init__(self):
         if self.kind not in KINDS or self.lot < 1 or self.tick <= 0 or not isfinite(self.tick):
             raise ValueError("Invalid instrument, lot or tick.")
-        if not isfinite(self.margin) or self.margin < 0:
-            raise ValueError("Invalid margin per lot.")
         if self.kind == "INDEX":
             if self.expiry or self.strike:
                 raise ValueError("Index rows must not contain expiry or strike.")
             return
         if date.fromisoformat(self.expiry).isoformat() != self.expiry:
             raise ValueError("Use YYYY-MM-DD expiry dates.")
-        if self.kind == "FUT":
-            if self.strike or self.series != "M":
-                raise ValueError("NIFTY futures require monthly expiry and no strike.")
-        elif self.strike < 1 or self.series not in ("W", "M"):
+        if self.strike < 1 or self.series not in ("W", "M"):
             raise ValueError("Options require strike and series W or M.")
 
     @property
@@ -104,8 +96,7 @@ class Contract:
         if self.kind == "INDEX":
             return "NIFTY 50"
         expiry = date.fromisoformat(self.expiry).strftime("%d %b %y").upper()
-        suffix = f"{self.strike} {self.kind}" if self.strike else "FUT"
-        return f"NIFTY {expiry} {suffix}"
+        return f"NIFTY {expiry} {self.strike} {self.kind}"
 
 
 INDEX = Contract("INDEX", security_id="13")
@@ -160,10 +151,8 @@ class Day:
         longest = dict.fromkeys(KINDS, 0)
         # A later expiry can still have prices after a reference correction or
         # a multi-expiry CSV import. It cannot fill gaps in the front contract.
-        future, options, _ = self.listed(Settings())
+        options, _ = self.listed(Settings())
         eligible = {"INDEX", *(option.key for option in options.values())}
-        if future:
-            eligible.add(future.key)
         for key, tape in self.bars.items():
             if key not in eligible:
                 continue
@@ -176,18 +165,13 @@ class Day:
         return {k: int(v.sum()) for k, v in union.items()}, longest
 
     def listed(self, settings: Settings):
-        candidates = [x for x in self.contracts.values() if x.kind != "INDEX"]
-        future = min((x for x in candidates if x.kind == "FUT"), key=lambda x: x.expiry, default=None)
-        expiry = min((x.expiry for x in candidates if x.kind in ("CE", "PE")), default="")
-        # Exclude the front contract on its expiry when requested. Never roll
-        # into a different series in streaming that wasn't in the backtest.
-        if not settings.include_expiry:
-            if future and future.expiry == self.date:
-                future = None
-            if expiry == self.date:
-                expiry = ""
-        opt = {(x.kind, x.strike): x for x in candidates if x.expiry == expiry and x.strike}
-        return future, opt, sorted({k[1] for k in opt})
+        chain = [x for x in self.contracts.values() if x.kind in ("CE", "PE")]
+        expiry = min((x.expiry for x in chain), default="")
+        # Skipping expiry day never switches a trade to a farther series.
+        if not settings.include_expiry and expiry == self.date:
+            return {}, []
+        options = {(x.kind, x.strike): x for x in chain if x.expiry == expiry}
+        return options, sorted({strike for _, strike in options})
 
 
 @dataclass(frozen=True, slots=True)

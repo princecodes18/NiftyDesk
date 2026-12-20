@@ -80,9 +80,12 @@ def synthetic_day(iso: str) -> Day:
     increments = drift + shocks + np.r_[0.0, shocks[:-1]] * rng.uniform(-0.22, 0.16)
     spot = start + np.r_[0.0, np.cumsum(increments)]
     session.bars["INDEX"] = _candles(spot, 1.8, 0.05, rng, 1)
-    basis = (monthly - day).days * 3.05 + rng.normal(0, 0.8, n + 1)
-    fut = Contract("FUT", monthly.isoformat(), 0, _lot(monthly), 0.10, "M")
-    session.add(fut, _candles(spot + basis, 2, fut.tick, rng, fut.lot))
+    # Preserve the random sequence used by saved option replays from v1.
+    # Advance past the retired synthetic series without generating any bars.
+    rng.normal(size=n + 1)
+    rng.exponential(size=(2, n))
+    rng.integers(3, 220, size=n)
+    rng.integers(-90, 95, size=n)
 
     # Normal option value using a time-varying one-sigma range. Strikes are
     # fixed at the start of the day. A trade never changes its contract.

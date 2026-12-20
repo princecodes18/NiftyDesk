@@ -45,33 +45,30 @@ def mock_public(monkeypatch, handler):
     )
 
 
-def test_each_nse_file_can_use_a_different_host_and_decoded_gzip(tmp_path, monkeypatch):
-    # Exercise the master fallback for a month outside the verified schedule.
-    monkeypatch.setattr(nse, "_historical_tick", lambda iso: None)
-    monkeypatch.setattr(nse, "_month_end_tick", lambda client, iso: None)
+def test_bhavcopy_uses_fallback_hosts_and_never_fetches_a_tick_master(tmp_path, monkeypatch):
     seen = []
 
     def respond(request):
         assert "access-token" not in request.headers and "client-id" not in request.headers
         seen.append((request.url.host, request.url.path))
-        if request.url.path.endswith(".zip"):
-            return httpx.Response(200, content=zipped({"priced.csv": RAW}))
+        assert request.url.path.endswith(".zip")
         if request.url.host.endswith(".in"):
             return httpx.Response(200, text="<html>no archive</html>")
-        return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=gzip.compress(MASTER))
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            content=gzip.compress(zipped({"priced.csv": RAW})),
+        )
 
     mock_public(monkeypatch, respond)
     (tmp_path / f"{DAY}.json").write_text("partial")
     result = nse.reference(DAY, tmp_path)
-    assert len(result["contracts"]) == 3
-    assert result["contracts"][0]["tick"] == 0.1
-    assert [host for host, _ in seen] == [
-        "nsearchives.nseindia.in",
-        "nsearchives.nseindia.in",
-        "nsearchives.nseindia.com",
-    ]
+    assert len(result["contracts"]) == 2
+    assert {x["kind"] for x in result["contracts"]} == {"CE", "PE"}
+    assert all(x["tick"] == 0.05 for x in result["contracts"])
+    assert [host for host, _ in seen] == ["nsearchives.nseindia.in", "nsearchives.nseindia.com"]
     assert "Local cache" in nse.check(DAY, tmp_path)["message"]
-    assert len(seen) == 3
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize(
@@ -86,15 +83,8 @@ def test_each_nse_file_can_use_a_different_host_and_decoded_gzip(tmp_path, monke
         ("html", "web page"),
     ],
 )
-@pytest.mark.parametrize("master", [False, True])
-def test_sanitized_nse_diagnostics(tmp_path, monkeypatch, problem, detail, master):
-    if master:
-        monkeypatch.setattr(nse, "_historical_tick", lambda iso: None)
-        monkeypatch.setattr(nse, "_month_end_tick", lambda client, iso: None)
-
+def test_sanitized_nse_diagnostics(tmp_path, monkeypatch, problem, detail):
     def handler(request):
-        if master and request.url.path.endswith(".zip"):
-            return httpx.Response(200, content=RAW)
         if problem == "timeout":
             raise httpx.ReadTimeout("private message")
         if problem == "dns":
@@ -110,7 +100,7 @@ def test_sanitized_nse_diagnostics(tmp_path, monkeypatch, problem, detail, maste
     mock_public(monkeypatch, handler)
     with pytest.raises(nse.NSEError) as error:
         nse.reference(DAY, tmp_path)
-    assert ("contract master" if master else "daily bhavcopy") in str(error.value)
+    assert "daily bhavcopy" in str(error.value)
     assert detail in str(error.value)
     assert "private message" not in str(error.value)
     assert not list(tmp_path.glob("*.json"))
@@ -177,7 +167,7 @@ def test_failed_nse_then_repair_without_refetching_index_or_complete_product(tmp
             market,
             DAY,
             DAY,
-            products=["Futures", "Options"],
+            products=["Options"],
             resume=True,
             depth=1,
             progress=lambda *_: None,
@@ -190,24 +180,25 @@ def test_failed_nse_then_repair_without_refetching_index_or_complete_product(tmp
     old.index[0, :4] = 23050
     market.save([old])
     warnings = market.overview()[0]["notes"]
-    assert "HTTP 403" in warnings[0] and "Dhan derivatives skipped" in warnings[0]
+    assert "HTTP 403" in warnings[0] and "Dhan options skipped" in warnings[0]
     nse.import_pack(pack(), tmp_path / "reference")
     assert "0 with coverage warnings" in run()
-    assert requests == ["INDEX", "FUT", "CE", "CE", "CE", "PE", "PE", "PE"]
+    assert requests == ["INDEX", "CE", "CE", "CE", "PE", "PE", "PE"]
     new = market.get(DAY)
     np.testing.assert_equal(new.index, old.index)
     assert new.index[0, C] == 23050
-    assert market.overview()[0]["priced"] == dict.fromkeys(["INDEX", "FUT", "CE", "PE"], 366)
+    assert market.overview()[0]["priced"] == dict.fromkeys(["INDEX", "CE", "PE"], 366)
     assert not new.notes
     with pytest.raises(ValueError, match="No saved index"):
         run()
-    new.bars["2026-04-28/FUT/0"][14] = np.nan
-    new.bars["2026-04-28/FUT/0"][15, :4] = 23090
+    new.bars["2026-04-07/CE/23000"][14] = np.nan
+    new.bars["2026-04-07/CE/23000"][15, :4] = 109
     market.save([new])
     requests.clear()
     assert "0 with coverage warnings" in run()
-    assert requests == ["FUT"]
-    assert market.get(DAY).bars["2026-04-28/FUT/0"][15, C] == 23090
+    assert requests == ["CE"] * 3
+    assert market.get(DAY).bars["2026-04-07/CE/23000"][14, C] == 99
+    assert market.get(DAY).bars["2026-04-07/CE/23000"][15, C] == 109
 
 
 def test_no_archived_prices_used_as_model_data(tmp_path):
@@ -217,7 +208,7 @@ def test_no_archived_prices_used_as_model_data(tmp_path):
     market.save([day])
     nse.import_pack(pack(), tmp_path / "reference")
     status = market.overview()[0]
-    assert status["priced"] == {"INDEX": 61, "FUT": 0, "CE": 0, "PE": 0}
+    assert status["priced"] == {"INDEX": 61, "CE": 0, "PE": 0}
     assert not status["has_open"]
     assert set(market.get(DAY).bars) == {"INDEX"}
 
@@ -243,7 +234,7 @@ def test_reference_endpoints_do_not_need_dhan(tmp_path, monkeypatch):
         assert (
             c.post(
                 "/api/sync",
-                json={"start": DAY, "end": DAY, "products": ["Futures"], "repair_only": True},
+                json={"start": DAY, "end": DAY, "repair_only": True},
             ).status_code
             == 200
         )
@@ -278,16 +269,16 @@ def test_exchange_throttle_only_uses_cached_dates_after_refusal(tmp_path, monkey
         def profile(self):
             return True
 
-        def history(self, instrument, start, end):
-            assert instrument.kind == "FUT" and start == end == DAY
-            return _bars(23000)
+        def rolling(self, iso, series, kind, offset):
+            assert kind in ("CE", "PE") and iso == DAY
+            return {} if offset else _bars(99)
 
     monkeypatch.setattr(history, "Dhan", Client)
     msg = history.sync(
         market,
         dates[0],
         DAY,
-        products=["Futures"],
+        products=["Options"],
         depth=1,
         repair_only=True,
         resume=True,
@@ -295,7 +286,7 @@ def test_exchange_throttle_only_uses_cached_dates_after_refusal(tmp_path, monkey
     )
     assert "NSE lookup failed on 2" in msg
     assert len(requested) == 1
-    assert market.overview()[-1]["priced"]["FUT"] == 366
+    assert market.overview()[-1]["priced"] == {"INDEX": 366, "CE": 366, "PE": 366}
     assert all("HTTP 429" in row["notes"][0] for row in market.overview()[:2])
 
 
@@ -332,15 +323,14 @@ def test_bhav_alone_resolves_front_and_refreshes_unversioned_cache(tmp_path, mon
 
     mock_public(monkeypatch, serve)
     result = nse.reference(DAY, tmp_path)
-    assert result["version"] == 2 and result["contracts"][0]["tick"] == 0.10
+    assert result["version"] == 3 and result["contracts"][0]["tick"] == 0.05
     assert nse.reference(DAY, tmp_path, "offline") == result
     assert "Local cache" in nse.check(DAY, tmp_path)["message"]
     assert len(seen) == 1
 
 
 def expiring_rows():
-    # Both front products expire today. The post-close master only lists the
-    # further contracts, including a different lot on the further future.
+    # The post-close master omitted the expiring options with a different lot.
     return RAW + (
         b"2026-04-02,21,NIFTY,IDF,2026-04-03,2026-04-02,,,75,22500,23500\n"
         b"2026-04-02,22,NIFTY,IDO,2026-04-03,2026-04-02,23000,PE,75,10,201\n"
@@ -351,13 +341,13 @@ def expiring_rows():
 def test_expiry_day_uses_actual_expiry_even_when_ids_were_removed():
     expected = nse.front_reference(nse.parse_nse(DAY, expiring_rows()))
     assert expected == nse.front_reference(nse.parse_nse(DAY, expiring_rows(), MASTER))
-    assert {x["security_id"] for x in expected["contracts"]} == {"21", "22", "23"}
+    assert {x["security_id"] for x in expected["contracts"]} == {"22", "23"}
     assert {(x["expiry"], x["series"], x["lot"]) for x in expected["contracts"]} == {(DAY, "M", 75)}
     assert expected["ranges"][f"{DAY}/CE/23000"] == [10, 200]
-    assert len(expected["ranges"]) == 3
+    assert len(expected["ranges"]) == 2
 
 
-def test_raw_bhav_import_requires_exact_session_and_v2_packs(tmp_path):
+def test_raw_bhav_import_requires_exact_session_and_versioned_packs(tmp_path):
     name = nse.filenames(DAY)[0].removesuffix(".zip")
     old = nse.parse_nse(DAY, RAW, MASTER)
     old.pop("version")
@@ -369,7 +359,7 @@ def test_raw_bhav_import_requires_exact_session_and_v2_packs(tmp_path):
         {f"../{name}": RAW},
         {name: RAW.replace(b"23000,PE", b"23000.25,PE")},
         {name: RAW.replace(b"65,60,120", b"65,121,120")},
-        {name: RAW.replace(b",12,NIFTY", b",11,NIFTY")},
+        {name: RAW.replace(b",12,NIFTY", b",13,NIFTY")},
     ):
         with pytest.raises(nse.NSEError):
             nse.import_pack(zipped(entries), tmp_path)
@@ -378,7 +368,7 @@ def test_raw_bhav_import_requires_exact_session_and_v2_packs(tmp_path):
     assert "Added 0" in nse.import_pack(pack(), tmp_path)["message"]
     with pytest.raises(nse.NSEError, match="conflict"):
         nse.import_pack(zipped({name: RAW.replace(b",12,NIFTY", b",42,NIFTY")}), tmp_path)
-    assert {r["security_id"] for r in nse.reference(DAY, tmp_path)["contracts"]} == {"11", "12", "13"}
+    assert {r["security_id"] for r in nse.reference(DAY, tmp_path)["contracts"]} == {"12", "13"}
 
 
 def test_import_repairs_old_front_coverage_preserves_bars_and_allows_retry(tmp_path, monkeypatch):
@@ -396,12 +386,12 @@ def test_import_repairs_old_front_coverage_preserves_bars_and_allows_retry(tmp_p
         c = Contract(**obj)
         day.add(c)
         tape = day.index.copy()
-        tape[:375, :4] = 23010 if c.kind == "FUT" else 75
+        tape[:375, :4] = 75
         tape[:375, 4] = 65
         day.bars[c.key] = tape
     day.notes = ["Dhan sync • Futures,Options • depth 1"]
     market.save([day])
-    assert market.overview()[0]["priced"] == dict.fromkeys(["INDEX", "FUT", "CE", "PE"], 366)
+    assert market.overview()[0]["priced"] == dict.fromkeys(["INDEX", "CE", "PE"], 366)
     name = nse.filenames(DAY)[0].removesuffix(".zip")
     upload = {"file": ("report.csv.zip", zipped({name: expiring_rows()}))}
     with TestClient(
@@ -417,8 +407,8 @@ def test_import_repairs_old_front_coverage_preserves_bars_and_allows_retry(tmp_p
     assert not any(x.startswith("Dhan sync") for x in saved.notes)
     for key in day.bars:
         np.testing.assert_equal(saved.bars[key], day.bars[key])
-    assert saved.listed(Settings(include_expiry=False)) == (None, {}, [])
-    assert market.overview()[0]["priced"] == {"INDEX": 366, "FUT": 0, "CE": 0, "PE": 0}
+    assert saved.listed(Settings(include_expiry=False)) == ({}, [])
+    assert market.overview()[0]["priced"] == {"INDEX": 366, "CE": 0, "PE": 0}
     calls = []
 
     class Broker:
@@ -432,9 +422,7 @@ def test_import_repairs_old_front_coverage_preserves_bars_and_allows_retry(tmp_p
             return True
 
         def history(self, instrument, start, end):
-            assert instrument.expiry == start == end == DAY
-            calls.append(instrument.security_id)
-            return _bars(23020)
+            pytest.fail("No fixed-ID request for expired contracts")
 
         def rolling(self, iso, series, kind, offset):
             assert iso == DAY and series == "M"
@@ -446,60 +434,49 @@ def test_import_repairs_old_front_coverage_preserves_bars_and_allows_retry(tmp_p
         market,
         DAY,
         DAY,
-        products=["Futures", "Options"],
+        products=["Options"],
         depth=1,
         resume=True,
         progress=lambda *_: None,
         repair_only=True,
     )
-    assert calls == ["21", "CE", "CE", "CE", "PE", "PE", "PE"]
+    assert calls == ["CE", "CE", "CE", "PE", "PE", "PE"]
     new = market.get(DAY)
-    assert new.bars[f"{DAY}/FUT/0"][0, C] == 23020
+    assert all("/FUT/" not in key for key in new.bars)
     assert new.bars[f"{DAY}/CE/23000"][0, C] == 98
     assert new.bars["2026-04-07/CE/23000"][0, C] == 75
 
 
-def test_dated_tick_and_conflict_validation(monkeypatch):
-    assert nse._historical_tick("2025-04-11") == 0.05
-    assert nse._historical_tick("2025-04-15") == 0.10
-    assert nse._historical_tick("2027-01-01") is None
+def test_optional_master_conflict_validation_is_scoped_to_options():
+    assert nse.parse_nse(DAY, RAW, MASTER.replace(b",10,XX", b",20,XX")) == nse.parse_nse(DAY, RAW)
     for invalid in (
-        MASTER.replace(b",10,XX", b",20,XX"),
+        MASTER.replace(b",5,PE", b",10,PE"),
         MASTER.replace(b"12,NIFTY,65", b"12,NIFTY,75"),
         MASTER.replace(b",PE,", b",CE,"),
     ):
         with pytest.raises(nse.NSEError, match="disagree"):
             nse.parse_nse(DAY, RAW, invalid)
-    monkeypatch.setattr(nse, "_historical_tick", lambda _: None)
-    with pytest.raises(nse.NSEError, match="contract master"):
-        nse.parse_nse(DAY, RAW)
     refs = nse.front_reference(nse.parse_nse(DAY, expiring_rows(), MASTER))
-    assert refs["contracts"][0]["security_id"] == "21" and refs["contracts"][0]["tick"] == 0.10
+    assert all(x["tick"] == 0.05 for x in refs["contracts"])
 
 
-@pytest.mark.parametrize("last,tick", [(15000, 0.05), (15000.01, 0.1), (30000, 0.1), (30000.01, 0.2)])
-def test_later_months_use_prior_close_once_for_all_expiries(tmp_path, monkeypatch, last, tick):
+def test_later_months_need_just_the_trading_days_bhavcopy(tmp_path, monkeypatch):
     requests = []
 
-    def provider(client, iso, master):
-        assert not master
+    def provider(client, iso):
         requests.append(iso)
-        if iso == "2026-12-31":
-            return [{"FinInstrmTp": "IDF", "UndrlygPric": str(last)}]
         return nse._rows(
             RAW.replace(b"2026-04", b"2027-01").replace(b"2027-01-02", iso.encode()), False, iso
         )
 
     monkeypatch.setattr(nse, "_fetch", provider)
-    monthly = {}
     for iso in ["2027-01-04", "2027-01-05"]:
-        ref = nse.reference(iso, tmp_path, monthly_ticks=monthly)
-        assert ref["contracts"][0]["tick"] == tick
-        assert {r["tick"] for r in ref["contracts"][1:]} == {0.05}
-    assert requests == ["2027-01-04", "2026-12-31", "2027-01-05"]
+        ref = nse.reference(iso, tmp_path)
+        assert {r["tick"] for r in ref["contracts"]} == {0.05}
+    assert requests == ["2027-01-04", "2027-01-05"]
 
 
-def test_probe_reaches_dhan_without_nse_then_reports_missing_futures(tmp_path, monkeypatch):
+def test_probe_reaches_dhan_with_or_without_nse_for_options_only(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from niftydesk.app import create_app
@@ -518,9 +495,7 @@ def test_probe_reaches_dhan_without_nse_then_reports_missing_futures(tmp_path, m
         requests.append(body)
         if body["instrument"] == "INDEX":
             return httpx.Response(200, json=_bars(23000))
-        if body["instrument"] == "FUTIDX":
-            assert body["securityId"] == "11"
-            return httpx.Response(200, json={})
+        assert body["instrument"] == "OPTIDX"
         assert req.url.path.endswith("/rollingoption") and body["strike"] == "ATM"
         assert body["expiryFlag"] == "WEEK" and body["securityId"] == "13"
         if body["drvOptionType"] == "CALL":
@@ -544,23 +519,23 @@ def test_probe_reaches_dhan_without_nse_then_reports_missing_futures(tmp_path, m
             return response.json()["feeds"]
 
         uncached = probe()
-        assert [r["feed"] for r in uncached] == ["Index", "Futures", "Call", "Put"]
-        assert [r["minutes"] for r in uncached] == [366, None, 365, None]
-        assert [r["status"] for r in uncached] == ["sample", "skipped", "sample", "error"]
-        assert "expiry unverified" in uncached[2]["note"]
-        assert "DH-905" in uncached[3]["note"]
+        assert [r["feed"] for r in uncached] == ["Index", "Call", "Put"]
+        assert [r["minutes"] for r in uncached] == [366, 365, None]
+        assert [r["status"] for r in uncached] == ["sample", "sample", "error"]
+        assert "expiry unverified" in uncached[1]["note"]
+        assert "DH-905" in uncached[2]["note"]
         assert len(requests) == 3
         assert (
             app.post("/api/reference/import", files={"file": ("test.zip", pack())}).status_code == 200
         )
         cached = probe()
-        assert [r["minutes"] for r in cached] == [366, 0, 365, None]
-        assert "expired" in cached[1]["note"] and "unverified" not in cached[2]["note"]
-        assert len(requests) == 7
+        assert [r["minutes"] for r in cached] == [366, 365, None]
+        assert all("2026-04-07" in r["note"] for r in cached[1:])
+        assert len(requests) == 6
         assert app.get("/api/market").json() == []
         assert app.post("/api/check/candles", json={"date_iso": "2999-12-25"}).status_code == 400
         assert app.post("/api/check/candles", json={"date_iso": "../outside"}).status_code == 422
-        assert len(requests) == 7
+        assert len(requests) == 6
 
 
 def test_dhan_probe_selects_active_fixed_strikes_and_stops_on_access_denial(tmp_path, monkeypatch):
@@ -589,9 +564,9 @@ def test_dhan_probe_selects_active_fixed_strikes_and_stops_on_access_denial(tmp_
 
     monkeypatch.setattr(history, "Dhan", Broker)
     check = history.check_candles(DAY, tmp_path)
-    assert seen == ["INDEX", "FUT", "CE", "PE"]
+    assert seen == ["INDEX", "CE", "PE"]
     assert all(r["minutes"] == 366 for r in check["feeds"])
-    assert "23000 CE" in check["feeds"][2]["note"]
+    assert "23000 CE" in check["feeds"][1]["note"]
 
     def denied(*args):
         raise SessionError("Access denied")
@@ -599,4 +574,62 @@ def test_dhan_probe_selects_active_fixed_strikes_and_stops_on_access_denial(tmp_
     monkeypatch.setattr(Broker, "profile", denied)
     with pytest.raises(SessionError, match="denied"):
         history.check_candles(DAY, tmp_path)
-    assert len(seen) == 4
+    assert len(seen) == 3
+
+
+def test_v2_pack_and_offline_cache_project_to_same_v3_option_chain(tmp_path):
+    current = nse.front_reference(nse.parse_nse(DAY, RAW))
+    mixed = nse.parse_nse(DAY, RAW)
+    mixed["version"] = 2
+    for row in mixed["contracts"]:
+        row["margin"] = 0
+    mixed["contracts"].insert(
+        0,
+        {
+            "kind": "FUT",
+            "expiry": "2026-04-28",
+            "strike": 0,
+            "lot": 65,
+            "tick": 0.1,
+            "series": "M",
+            "security_id": "11",
+            "margin": 0,
+        },
+    )
+    mixed["ranges"]["2026-04-28/FUT/0"] = [22000, 24000]
+    name = f"data/reference/{DAY}.json"
+    data = zipped({name: json.dumps(mixed)})
+    assert nse._read_pack(data) == {DAY: current}
+    nse.import_pack(data, tmp_path)
+    assert json.loads((tmp_path / f"{DAY}.json").read_text()) == current
+    nse._save(tmp_path, DAY, mixed)
+    original = (tmp_path / f"{DAY}.json").read_bytes()
+    assert nse.reference(DAY, tmp_path, "offline") == current
+    assert "Added 0" in nse.import_pack(pack(), tmp_path)["message"]
+    assert original == (tmp_path / f"{DAY}.json").read_bytes()
+    mixed["version"] = 3
+    with pytest.raises(nse.NSEError):
+        nse._read_pack(zipped({name: json.dumps(mixed)}))
+
+
+def test_active_sync_checks_ranges_and_repairs_only_missing_call_side():
+    day = Day(DAY)
+    day.index[:375] = [23000, 23001, 22999, 23000, 0, 0]
+    ref = nse.parse_nse(DAY, RAW)
+    seen = []
+
+    class Broker:
+        def history(self, instrument, start, end):
+            assert start == end == DAY
+            seen.append(instrument.kind)
+            # The first call response is inconsistent with the day's high.
+            return _bars(900 if len(seen) <= 2 and instrument.kind == "CE" else 90)
+
+    history._fetch_day(Broker(), day, ref, 1, lambda *_: None, "2026-04-03")
+    assert sorted(seen) == ["CE", "PE"]
+    assert any("mismatch" in note for note in day.notes)
+    assert "2026-04-07/CE/23000" not in day.bars
+    assert day.bars["2026-04-07/PE/23000"][15, C] == 90
+    history._fetch_day(Broker(), day, ref, 1, lambda *_: None, "2026-04-03", missing_only=True)
+    assert len(seen) == 3 and seen[-1] == "CE"
+    assert day.bars["2026-04-07/CE/23000"][15, C] == 90

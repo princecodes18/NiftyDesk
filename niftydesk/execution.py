@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from math import ceil, floor, isfinite
 
+from . import legacy
 from .domain import Contract, Settings, clock
 
 
@@ -23,17 +24,18 @@ def charges(day: str, kind: str, buy: float, sell: float, brokerage: float) -> d
     """
     if day < "2024-04-01":
         raise ValueError("Fee data begins on 1 April 2024.")
-    fut = kind == "FUT"
+    if kind not in ("CE", "PE"):
+        raise ValueError("Only NIFTY calls and puts are supported.")
     if day >= "2026-04-01":
-        stt = 0.0005 if fut else 0.0015
+        stt = 0.0015
     elif day >= "2024-10-01":
-        stt = 0.0002 if fut else 0.001
+        stt = 0.001
     else:
-        stt = 0.000125 if fut else 0.000625
+        stt = 0.000625
     if day >= "2024-10-01":
-        exchange = 0.0000183 if fut else 0.0003553
+        exchange = 0.0003553
     else:
-        exchange = 0.0000198 if fut else 0.0005
+        exchange = 0.0005
     turnover = buy + sell
     brokerage = round_fee(2 * brokerage)
     exch = round_fee(turnover * exchange)
@@ -44,7 +46,7 @@ def charges(day: str, kind: str, buy: float, sell: float, brokerage: float) -> d
         "sebi": sebi,
         "gst": round_fee((brokerage + exch + sebi) * 0.18),
         "stt": round_fee(sell * stt, 0),
-        "stamp": round_fee(buy * (0.00002 if fut else 0.00003), 0),
+        "stamp": round_fee(buy * 0.00003, 0),
     }
 
 
@@ -72,24 +74,29 @@ class Order:
     prediction: float | None = None
     signal: str = ""
 
+    def __post_init__(self):
+        if self.direction not in (-1, 1) or self.contract.kind != (
+            "CE" if self.direction > 0 else "PE"
+        ):
+            raise ValueError("Buy calls for bullish signals and puts for bearish signals.")
+
     @property
     def side(self):
-        return self.direction if self.contract.kind == "FUT" else 1
+        return 1  # Both calls and puts are bought.
 
     @property
     def book(self):
-        return "Futures" if self.contract.kind == "FUT" else "Options"
+        return "Options"
 
     @classmethod
     def load(cls, obj: dict):
-        return cls(**{**obj, "contract": Contract(**obj["contract"])})
+        return cls(**{**obj, "contract": Contract(**legacy.contract(obj["contract"]))})
 
 
 def pnl(order: Order, price: float, settings: Settings):
-    gross = round((price - order.entry) * order.qty * order.side, 2)
-    buy, sell = (order.entry, price) if order.side == 1 else (price, order.entry)
+    gross = round((price - order.entry) * order.qty, 2)
     cost = charges(
-        order.day, order.contract.kind, buy * order.qty, sell * order.qty, settings.brokerage
+        order.day, order.contract.kind, order.entry * order.qty, price * order.qty, settings.brokerage
     )
     return gross, cost, round(gross - sum(cost.values()), 2)
 
@@ -115,12 +122,8 @@ def size_order(
     Cash is current net liquidation value, today is realized net P&L in this book.
     Day's gains never increase the configured loss allowance.
     """
-    if (
-        direction not in (-1, 1)
-        or contract.kind == "INDEX"
-        or (contract.kind in ("CE", "PE") and contract.kind != ("CE" if direction > 0 else "PE"))
-    ):
-        raise ValueError("Only directional futures and long calls or puts are supported.")
+    if direction not in (-1, 1) or contract.kind != ("CE" if direction > 0 else "PE"):
+        raise ValueError("Buy calls for bullish signals and puts for bearish signals.")
     if contract.expiry < day or (contract.expiry == day and not settings.include_expiry):
         return None, "Ineligible expiry"
     if not (reference > 0 and isfinite(reference)):
@@ -128,15 +131,14 @@ def size_order(
     budget = min(settings.per_trade, settings.daily_loss + min(0, today))
     if budget <= 0 or cash <= 0:
         return None, "Daily loss limit" if budget <= 0 else "Insufficient cash"
-    future = contract.kind == "FUT"
-    side = direction if future else 1
     slip = settings.slippage_ticks if slip is None else slip
-    entry = fill_price(reference, side, contract.tick, slip)
-    pct = settings.future_stop_pct if future else settings.option_stop_pct
-    stop = fill_price(max(contract.tick, entry * (1 - side * pct / 100)), -side, contract.tick)
-    if (entry - stop) * side <= 0:
+    entry = fill_price(reference, 1, contract.tick, slip)
+    stop = fill_price(
+        max(contract.tick, entry * (1 - settings.option_stop_pct / 100)), -1, contract.tick
+    )
+    if entry <= stop:
         return None, "Price below stop resolution"
-    stop_fill = fill_price(stop, -side, contract.tick, slip)
+    stop_fill = fill_price(stop, -1, contract.tick, slip)
     max_lots = min(settings.max_lots, lots_limit if lots_limit is not None else settings.max_lots)
     reason = "Insufficient liquidity"
     for lots in range(max_lots, 0, -1):
@@ -161,15 +163,9 @@ def size_order(
         if order.risk > budget:
             reason = "Trade risk exceeds remaining budget"
             continue
-        if future:
-            reserve = (
-                contract.margin * lots if contract.margin else entry * qty * settings.margin_pct / 100
-            )
-        else:
-            reserve = entry * qty
-        order.required = round(reserve + sum(costs.values()), 2)
+        order.required = round(entry * qty + sum(costs.values()), 2)
         if order.required > cash or order.risk > cash:
-            reason = "Insufficient margin" if future else "Insufficient premium"
+            reason = "Insufficient premium"
             continue
         return order, ""
     return None, reason
@@ -200,7 +196,7 @@ def close_order(
         "expiry_day": order.day == contract.expiry,
         "series": contract.series,
         "bucket": order.bucket,
-        "side": "Long" if order.side > 0 else "Short",
+        "side": "Long",
         "entry_time": clock(order.minute),
         "exit_time": clock(minute),
         "entry": order.entry,
@@ -228,5 +224,5 @@ def position_view(order: Order, mark: float | None, settings: Settings):
         "symbol": order.contract.symbol,
         "mark": mark,
         "net": pnl(order, mark, settings)[2] if mark else None,
-        "side": "Long" if order.side > 0 else "Short",
+        "side": "Long",
     }

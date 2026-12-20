@@ -10,7 +10,7 @@ import re
 import ssl
 import zlib
 from dataclasses import asdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -18,8 +18,9 @@ from zipfile import BadZipFile, ZipFile
 
 import httpx
 
+from . import legacy
 from .dhan import DataError
-from .domain import IST, Contract, Day, Settings
+from .domain import IST, Contract
 
 ARCHIVES = (
     "https://nsearchives.nseindia.in/content/fo/",
@@ -30,7 +31,9 @@ SAVE_LIMIT = 2 * 1024**2
 PACK_LIMIT = 32 * 1024**2
 # Version 1 intersected the session report with the post-close master. An
 # expiring instrument may already have disappeared from the latter.
-REFERENCE_VERSION = 2
+# Version 3 stores just the nearest call/put chain. Expiry-aware version 2
+# packs remain usable after projecting their option rows.
+REFERENCE_VERSION = 3
 BHAV_FILE = re.compile(r"BhavCopy_NSE_FO_0_0_0_([0-9]{8})_F_0000\.csv")
 _INVALID_FILE = (
     BadZipFile,
@@ -103,20 +106,6 @@ def _rows(payload: bytes, master: bool, iso: str):
         raise NSEError("invalid or truncated exchange file") from None
 
 
-def _historical_tick(iso: str) -> float | None:
-    """Verified NIFTY futures ticks, in rupees. Never extrapolate a monthly band.
-
-    NSE/FAOP/67135 introduced monthly reviews on 15 April 2025. The 10-paise
-    interval was checked against the monthly NSE masters through Dec 2026.
-    The 5-paise index option tick is independent of the futures review.
-    """
-    if "2024-07-08" <= iso < "2025-04-15":
-        return 0.05
-    if "2025-04-15" <= iso < "2027-01-01":
-        return 0.10
-    return None
-
-
 def _integer(value: str) -> int:
     number = float(value)
     if not number.is_integer():
@@ -124,73 +113,37 @@ def _integer(value: str) -> int:
     return int(number)
 
 
-def _month_end_tick(client, iso: str) -> float | None:
-    """Use only a confirmed previous month-end close, never today's price.
-
-    If the last calendar date was not a session, consult the dated master
-    instead of inferring trading holidays or guessing which close to use.
-    """
-    end = date.fromisoformat(iso).replace(day=1) - timedelta(days=1)
-    if end.weekday() >= 5:
-        return None
-    try:
-        rows = _fetch(client, end.isoformat(), False)
-        closes = {float(r["UndrlygPric"]) for r in rows if r["FinInstrmTp"] == "IDF"}
-    except NSEAccessError:
-        raise
-    except (NSEError, KeyError, TypeError, ValueError):
-        return None
-    if len(closes) != 1:
-        return None
-    close = closes.pop()
-    if not (isfinite(close) and close > 0):
-        return None
-    return 0.05 if close <= 15000 else 0.10 if close <= 30000 else 0.20
-
-
-def _join(iso: str, rows: list[dict], master: list[dict] | None = None, *, tick_hint=None):
-    # The bhavcopy describes the session just traded. The master may describe
-    # the next session, so it must never decide which contracts existed.
+def _join(iso: str, rows: list[dict], master: list[dict] | None = None):
+    # The bhavcopy describes the actual trading date, including expiry day.
+    # IDF rows only identify which option expiries are monthly. No futures
+    # contract, tick schedule, price or volume is needed by the strategy.
     meta = {r["FinInstrmId"]: r for r in master or []}
-    future_tick = _historical_tick(iso) or tick_hint
-    if future_tick is None:
-        # All NIFTY futures expiries share a tick. An expired ID can be
-        # absent, but surviving monthly contracts must agree on the tick.
-        ticks = {
-            float(meta[r["FinInstrmId"]]["BidIntrvl"]) / 100
-            for r in rows
-            if r["FinInstrmTp"] == "IDF" and r["FinInstrmId"] in meta
-        }
-        if len(ticks) != 1:
-            raise NSEError(f"Need a matching NSE contract master for the futures tick on {iso}.")
-        future_tick = ticks.pop()
     monthly = {r["FininstrmActlXpryDt"] or r["XpryDt"] for r in rows if r["FinInstrmTp"] == "IDF"}
     contracts, prices = [], {}
     for row in rows:
+        if row["FinInstrmTp"] != "IDO":
+            continue
         code = row["FinInstrmId"]
         ref = meta.get(code)
         expiry = row["FininstrmActlXpryDt"] or row["XpryDt"]
         if expiry < iso:
             raise NSEError("Invalid expiry in the NSE daily report.")
-        future = row["FinInstrmTp"] == "IDF"
-        if not future and row["OptnTp"] not in ("CE", "PE"):
+        if row["OptnTp"] not in ("CE", "PE"):
             raise NSEError("Invalid option type in the NSE daily report.")
-        strike = 0 if future else _integer(row["StrkPric"])
+        strike = _integer(row["StrkPric"])
         lot = _integer(row["NewBrdLotQty"])
-        tick = future_tick if future else 0.05
+        tick = 0.05
         if ref:
             if _integer(ref["NewBrdLotQty"]) != lot:
                 raise NSEError("NSE reference files disagree on lot size.")
             if float(ref["BidIntrvl"]) / 100 != tick:
                 raise NSEError("NSE reference files disagree on tick size.")
-            if (
-                not future
-                and ref.get("OptnTp")
-                and (ref["OptnTp"] != row["OptnTp"] or float(ref["StrkPric"]) != strike * 100)
+            if ref.get("OptnTp") and (
+                ref["OptnTp"] != row["OptnTp"] or float(ref["StrkPric"]) != strike * 100
             ):
                 raise NSEError("NSE reference files disagree on strike or option type.")
         item = Contract(
-            "FUT" if future else row["OptnTp"],
+            row["OptnTp"],
             expiry,
             strike,
             lot,
@@ -209,34 +162,16 @@ def parse_nse(iso: str, bhav: bytes, master: bytes | None = None):
     return _join(iso, _rows(bhav, False, iso), _rows(master, True, iso) if master is not None else None)
 
 
-def front_reference(data: dict, expected_date: str | None = None):
-    """Save the same front instruments for online, offline and command-line imports."""
-    iso = expected_date or data["date"]
-    day = Day(iso)
-    for obj in _validate(data, iso)["contracts"]:
-        day.add(Contract(**obj))
-    future, options, _ = day.listed(Settings())
-    if future is None or {c.kind for c in options.values()} != {"CE", "PE"}:
-        raise NSEError(f"Missing front contracts for {iso}.")
-    selected = [future] + sorted(options.values(), key=lambda c: c.key)
-    return {
-        "version": REFERENCE_VERSION,
-        "date": iso,
-        "contracts": [asdict(c) for c in selected],
-        "ranges": {c.key: data["ranges"][c.key] for c in selected},
-    }
-
-
-def _fetch(client: httpx.Client, iso: str, master: bool):
-    name = filenames(iso)[int(master)]
-    label = "contract master" if master else "daily bhavcopy"
+def _fetch(client: httpx.Client, iso: str):
+    name = filenames(iso)[0]
+    label = "daily bhavcopy"
     failures = []
     for base in ARCHIVES:
         host = httpx.URL(base).host
         try:
             response = client.get(base + name)
             response.raise_for_status()
-            return _rows(response.content, master, iso)
+            return _rows(response.content, False, iso)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             reason = f"HTTP {status}"
@@ -261,28 +196,41 @@ def _fetch(client: httpx.Client, iso: str, master: bool):
     raise NSEError(f"NSE {label} unavailable for {iso} ({', '.join(failures)}).")
 
 
-def _validate(data, iso: str):
-    """Bind a complete, expiry-aware reference to its date and reject stale caches."""
+def front_reference(data: dict, expected_date: str | None = None):
+    """Validate and normalize the same nearest chain for downloads, caches and packs."""
+    iso = expected_date or data["date"]
+    if date.fromisoformat(iso).isoformat() != iso:
+        raise ValueError
     if not isinstance(data, dict) or data.get("date") != iso:
         raise ValueError
-    if set(data) != {"version", "date", "contracts", "ranges"} or data["version"] != REFERENCE_VERSION:
+    if set(data) != {"version", "date", "contracts", "ranges"} or data["version"] not in (
+        2,
+        REFERENCE_VERSION,
+    ):
         raise ValueError
     rows, prices = data["contracts"], data["ranges"]
     if not isinstance(rows, list) or not isinstance(prices, dict) or not 1 <= len(rows) <= 10000:
         raise ValueError
     seen, ids, kinds = set(), set(), set()
-    future_tick = _historical_tick(iso)
+    selected = []
     for row in rows:
-        c = Contract(**row)
+        if not isinstance(row, dict):
+            raise TypeError
+        if data["version"] == 2 and row.get("kind") == "FUT":
+            key = f"{row['expiry']}/FUT/0"
+            if key in seen:
+                raise ValueError
+            seen.add(key)
+            continue
+        if row.get("margin"):
+            raise ValueError
+        c = Contract(**legacy.contract(row))
         if (
-            c.kind not in {"CE", "PE", "FUT"}
+            c.kind not in {"CE", "PE"}
             or c.expiry < iso
             or type(c.strike) is not int
             or type(c.lot) is not int
-            or not 0 < c.tick <= 100
-            or (c.kind == "FUT" and future_tick is not None and c.tick != future_tick)
-            or (c.kind != "FUT" and c.tick != 0.05)
-            or c.margin
+            or c.tick != 0.05
             or not re.fullmatch(r"[0-9]{1,12}", c.security_id)
             or c.key in seen
             or c.security_id in ids
@@ -297,9 +245,19 @@ def _validate(data, iso: str):
         seen.add(c.key)
         ids.add(c.security_id)
         kinds.add(c.kind)
-    if set(prices) != seen or kinds != {"FUT", "CE", "PE"}:
+        selected.append(c)
+    if set(prices) != seen or kinds != {"CE", "PE"}:
         raise ValueError
-    return data
+    expiry = min(c.expiry for c in selected)
+    selected = sorted((c for c in selected if c.expiry == expiry), key=lambda c: c.key)
+    if {c.kind for c in selected} != {"CE", "PE"} or len({c.series for c in selected}) != 1:
+        raise ValueError
+    return {
+        "date": iso,
+        "version": REFERENCE_VERSION,
+        "contracts": [asdict(c) for c in selected],
+        "ranges": {c.key: prices[c.key] for c in selected},
+    }
 
 
 def _save(folder: Path, iso: str, ref: dict):
@@ -322,13 +280,13 @@ def cached_reference(folder: Path, iso: str):
     try:
         if path.stat().st_size > SAVE_LIMIT:
             return None
-        return _validate(json.loads(path.read_bytes()), iso)
+        return front_reference(json.loads(path.read_bytes()), iso)
     except (*_INVALID_FILE, RecursionError):
         return None
 
 
-def reference(iso: str, folder: Path, offline_reason: str = "", monthly_ticks=None):
-    """Load a dated bhavcopy. Only request a master outside the verified tick schedule."""
+def reference(iso: str, folder: Path, offline_reason: str = ""):
+    """The dated bhavcopy contains the listed strikes, expiries and actual lots."""
     if date.fromisoformat(iso).isoformat() != iso:
         raise NSEError("Invalid NSE reference date.")
     if cached := cached_reference(folder, iso):
@@ -344,15 +302,8 @@ def reference(iso: str, folder: Path, offline_reason: str = "", monthly_ticks=No
                 "Accept": "application/zip, application/gzip, text/csv, */*",
             },
         ) as client:
-            rows = _fetch(client, iso, False)
-            month = iso[:7]
-            tick = _historical_tick(iso)
-            if tick is None:
-                tick = (monthly_ticks or {}).get(month) or _month_end_tick(client, iso)
-            master = _fetch(client, iso, True) if tick is None else None
-        result = front_reference(_join(iso, rows, master, tick_hint=tick))
-        if monthly_ticks is not None and _historical_tick(iso) is None:
-            monthly_ticks[month] = result["contracts"][0]["tick"]
+            rows = _fetch(client, iso)
+        result = front_reference(_join(iso, rows))
     except _INVALID_FILE:
         raise NSEError(f"NSE files for {iso} failed contract validation.") from None
     try:
@@ -370,11 +321,10 @@ def check(iso: str, folder: Path):
     source = "Local cache" if ref else "NSE download"
     ref = ref or reference(iso, folder)
     contracts = ref["contracts"]
-    future = min((c["expiry"] for c in contracts if c["kind"] == "FUT"), default="missing")
-    expiry = min((c["expiry"] for c in contracts if c["kind"] in ("CE", "PE")), default="missing")
-    count = sum(c["expiry"] == expiry and c["kind"] in ("CE", "PE") for c in contracts)
+    expiry = min(c["expiry"] for c in contracts)
+    count = sum(c["expiry"] == expiry for c in contracts)
     return {
-        "message": f"{source} for {iso} · front future {future} · {count} options expiring {expiry}. Dhan candle access is checked during sync."
+        "message": f"{source} for {iso} · {count} options expiring {expiry}. Dhan candle access is checked during sync."
     }
 
 
@@ -444,5 +394,5 @@ def import_pack(content: bytes, folder: Path, *, reconcile=None):
         else f"1 NSE date ({min(pending)})"
     )
     return {
-        "message": f"Verified {span}. Added {saved} to the local cache.{update} Sync missing derivatives to fetch prices."
+        "message": f"Verified {span}. Added {saved} to the local cache.{update} Sync missing options to fetch prices."
     }

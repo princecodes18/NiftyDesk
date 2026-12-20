@@ -1,4 +1,4 @@
-"""DhanHQ v2 WebSocket feed: ticker for NIFTY, full best bid/ask for derivatives."""
+"""DhanHQ v2 WebSocket feed: ticker for NIFTY, full best bid/ask for calls and puts."""
 
 from __future__ import annotations
 
@@ -68,9 +68,8 @@ def packets(payload: bytes):
 class LiveTape:
     def __init__(self, day: Day, cfg: Settings):
         self.day = day
-        future, options, _ = day.listed(cfg)
-        listed = list(options.values()) + ([future] if future else [])
-        self.keys = {c.security_id: c.key for c in listed if c.security_id}
+        options, _ = day.listed(cfg)
+        self.keys = {c.security_id: c.key for c in options.values() if c.security_id}
         self.last = {}
         self.volume = {}
         self.last_index = 0

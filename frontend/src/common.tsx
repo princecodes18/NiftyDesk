@@ -1,15 +1,6 @@
 import { useEffect, useId, useRef, useState, ReactNode } from 'react'
-import {
-  Activity,
-  AlertCircle,
-  ArrowRight,
-  CandlestickChart,
-  Layers3,
-  MoveDownRight,
-  MoveUpRight,
-  X,
-} from 'lucide-react'
-import { amount, Book, colour, dateLabel, num, price, Trade, Tools, Report, books } from './types'
+import { Activity, AlertCircle, ArrowRight, Layers3, MoveDownRight, MoveUpRight, X } from 'lucide-react'
+import { amount, colour, dateLabel, num, price, Trade, Tools, Report } from './types'
 
 export function Modal({
   title,
@@ -91,54 +82,49 @@ export function Notice({ children, warn = false }: { children: ReactNode; warn?:
   )
 }
 export function Issues({ report: r }: { report: Report }) {
-  const issues = books.flatMap((b) => {
-    const a = r.accounts[b]
-    const unresolved = a.metrics.unresolved?.[0]
-    if (unresolved)
-      return [
-        b +
-          ' stopped after entering ' +
-          unresolved.symbol +
-          ' at ' +
-          unresolved.time +
-          ' on ' +
-          dateLabel(unresolved.date) +
-          '. The position has a price gap. Results are incomplete.',
-      ]
-    if (!a.trained) {
-      const samples = r.folds.at(-1)?.samples[b] ?? 0
-      const anyPrices = r.coverage.some((d) =>
-        b === 'Futures' ? d.bars.FUT > 0 : d.bars.CE + d.bars.PE > 0,
-      )
-      const cause = anyPrices
-        ? ''
-        : b === 'Futures'
-          ? 'No priced futures candles. '
-          : 'No priced call or put candles. '
-      return [
-        cause +
-          b +
-          ' model has ' +
-          num(samples) +
-          ' of ' +
-          num(r.minimum_samples ?? 80) +
-          ' required training examples.',
-      ]
-    }
-    if (a.available_days < r.sessions)
-      return [b + ' has data for ' + a.available_days + ' of ' + r.sessions + ' sessions.']
-    return []
-  })
+  const issues: string[] = []
+  const a = r.accounts.Options
+  const unresolved = a.metrics.unresolved?.[0]
+  if (unresolved) {
+    issues.push(
+      'Options trading stopped after entry in ' +
+        unresolved.symbol +
+        ' at ' +
+        unresolved.time +
+        ' on ' +
+        dateLabel(unresolved.date) +
+        '. ' +
+        (unresolved.gap_time
+          ? 'No tradable candle at ' + unresolved.gap_time + ' IST. '
+          : 'A price gap prevents a verified exit. ') +
+        'Results are incomplete. Check this strike’s price and volume, then rerun the backtest.',
+    )
+  } else if (!a.trained) {
+    const samples = r.folds.at(-1)?.samples.Options ?? 0
+    const anyPrices = r.coverage.some((d) => d.bars.CE + d.bars.PE > 0)
+    issues.push(
+      (anyPrices ? '' : 'No priced call or put candles. ') +
+        'The options model has ' +
+        num(samples) +
+        ' of ' +
+        num(r.minimum_samples ?? 80) +
+        ' required training examples.',
+    )
+  } else if (a.available_days < r.sessions) {
+    issues.push(
+      'Calls and puts were both priced on ' + a.available_days + ' of ' + r.sessions + ' sessions.',
+    )
+  }
   const blocked = r.coverage.filter((d) =>
     d.notes.some(
-      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan derivatives skipped'),
+      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan options skipped'),
     ),
   ).length
   if (blocked)
     issues.unshift(
-      'NSE contract lookup blocked derivative requests on ' +
+      'NSE contract lookup blocked option requests on ' +
         blocked +
-        ' dates. Open Market data, retry missing derivatives and run a new backtest.',
+        ' dates. Open Market data, retry missing options and run a new backtest.',
     )
   const indexGaps = r.coverage.filter((d) => d.bars.INDEX < (d.expected ?? 1))
   if (indexGaps.length === 1) {
@@ -150,7 +136,9 @@ export function Issues({ report: r }: { report: Report }) {
         ' of ' +
         d.expected +
         ' expected index minutes.' +
-        (d.has_open === false ? ' No 09:15 open was available, so the strategy skipped this date.' : ''),
+        (d.has_open === false
+          ? ' No 09:15 open was available, so the strategy skipped this date.'
+          : ''),
     )
   } else if (indexGaps.length > 1)
     issues.push(
@@ -166,10 +154,16 @@ export function Issues({ report: r }: { report: Report }) {
     )
   return issues.length ? <Notice warn>{issues.join(' ')}</Notice> : null
 }
-export function BookIcon({ book }: { book: Book }) {
+export function OptionIcon({ kind }: { kind?: Trade['kind'] }) {
   return (
-    <span className={'book-icon ' + book.toLowerCase()}>
-      {book === 'Futures' ? <CandlestickChart size={18} /> : <Layers3 size={18} />}
+    <span className={'book-icon ' + (kind === 'CE' ? 'call' : 'options')} aria-hidden="true">
+      {kind === 'CE' ? (
+        <MoveUpRight size={18} />
+      ) : kind === 'PE' ? (
+        <MoveDownRight size={18} />
+      ) : (
+        <Layers3 size={18} />
+      )}
     </span>
   )
 }
@@ -184,7 +178,9 @@ export function Stat({ label, value, cls = '' }: { label: string; value: ReactNo
 export function Tags({ t }: { t: Trade }) {
   return (
     <div className="row tagset">
-      <span className={'chip ' + (t.book === 'Futures' ? 'indigo' : 'green')}>{t.book}</span>
+      <span className={'chip ' + (t.kind === 'CE' ? 'indigo' : 'green')}>
+        {t.kind === 'CE' ? 'Long call' : 'Long put'}
+      </span>
       {t.bucket && <span className="chip">{t.bucket}</span>}
       {t.expiry_day && <span className="chip amber">Expiry day</span>}
       {t.holdout && <span className="chip">Holdout</span>}
@@ -279,7 +275,7 @@ export function TradeTable({
           <tr>
             <th>Instrument</th>
             <th>Date · IST</th>
-            <th>Side</th>
+            <th>Moneyness</th>
             <th>Qty</th>
             <th>Entry</th>
             <th>Exit</th>
@@ -300,7 +296,7 @@ export function TradeTable({
                     inspect(t)
                   }}
                 >
-                  <BookIcon book={t.book} />
+                  <OptionIcon kind={t.kind} />
                   {t.symbol}
                 </button>
                 <span className="mobile-detail">
@@ -311,10 +307,7 @@ export function TradeTable({
                 {dateLabel(t.date)} <span className="dim">{t.entry_time}</span>
               </td>
               <td>
-                <span className={'side ' + (t.side === 'Long' ? 'positive' : 'negative')}>
-                  {t.side === 'Long' ? <MoveUpRight size={13} /> : <MoveDownRight size={13} />}
-                  {t.side}
-                </span>
+                <span className="chip">{t.bucket}</span>
               </td>
               <td>{num(t.qty)}</td>
               <td>{price(t.entry)}</td>
@@ -334,18 +327,6 @@ export function TradeTable({
     </div>
   )
 }
-export function AccountToggle({ value, onChange }: { value: Book; onChange: (b: Book) => void }) {
-  return (
-    <div className="segments big">
-      {books.map((b) => (
-        <button key={b} aria-pressed={value === b} onClick={() => onChange(b)}>
-          {b}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 export function MetricsTable({ children }: { children: ReactNode }) {
   const [expanded, toggle] = useState(false)
   return (

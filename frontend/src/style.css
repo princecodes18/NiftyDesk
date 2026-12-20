@@ -452,7 +452,7 @@ nav a[aria-current]:after {
   height: 32px;
   border-radius: 9px;
 }
-.book-icon.futures {
+.book-icon.call {
   background: #eff0ff;
   color: #5963d7;
 }
@@ -583,15 +583,52 @@ nav a[aria-current]:after {
   margin: 7px 0 19px;
   gap: 19px;
 }
-.legend button {
+.legend span {
   display: flex;
   align-items: center;
   font-size: 12.5px;
   color: #596477;
 }
-.legend button[aria-pressed='false'] {
-  opacity: 0.45;
-  text-decoration: line-through;
+.option-mix {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.mix-labels,
+.mix-table {
+  font-size: 13px;
+  color: #667086;
+}
+.mix-labels b {
+  margin-left: 3px;
+  color: #18243a;
+}
+.mix-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 6px;
+  overflow: hidden;
+  margin-top: 9px;
+}
+.mix-table {
+  display: grid;
+  gap: 8px;
+  font-size: clamp(11px, 1vw, 13px);
+}
+.mix-table > div {
+  display: grid;
+  grid-template-columns: 0.7fr 0.9fr 1.2fr 1.8fr;
+  text-align: right;
+  align-items: center;
+  column-gap: 4px;
+}
+.mix-table > div > :first-child {
+  text-align: left;
+}
+.mix-table > div:not(:first-child) {
+  color: #18243a;
+  font-variant-numeric: tabular-nums;
 }
 .chart {
   width: 100%;

@@ -65,8 +65,17 @@ def build(target: Path):
         if ROOT / "frontend/dist" / asset not in files:
             raise ValueError("One or more compiled assets are missing.")
     report = json.loads(gzip.decompress((ROOT / "demo/report.json.gz").read_bytes()))
-    if report["source"] != "demo" or not report["full"]:
-        raise ValueError("Bundle the complete synthetic report only.")
+    with ZipFile(ROOT / "demo/replay.npz") as replay:
+        if replay.namelist() != ["Options.npy"]:
+            raise ValueError("The demonstration replay must contain only the options training data.")
+    if (
+        report["source"] != "demo"
+        or not report["full"]
+        or set(report["accounts"]) != {"Options"}
+        or any(set(fold["samples"]) != {"Options"} for fold in report["folds"])
+        or any(set(day["bars"]) != {"INDEX", "CE", "PE"} for day in report["coverage"])
+    ):
+        raise ValueError("Bundle the complete synthetic options report only.")
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(".zip.part")
     with ZipFile(temp, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:

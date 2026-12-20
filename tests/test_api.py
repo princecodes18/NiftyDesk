@@ -57,7 +57,11 @@ def test_demo_reports_and_downloads(client):
     assert r.headers["x-run"] == "demo"
     report = r.json()
     assert report["full"] and len(report["folds"]) == 10
-    assert report["accounts"]["Futures"]["metrics"]["trades"] > 0
+    assert set(report["accounts"]) == {"Options"}
+    assert all(set(fold["samples"]) == {"Options"} for fold in report["folds"])
+    assert all(set(row["bars"]) == {"INDEX", "CE", "PE"} for row in report["coverage"])
+    assert "FUT" not in r.text and "Futures" not in r.text
+    assert client.get("/api/trades.csv?book=Futures").status_code == 422
     assert all(group["metrics"]["trades"] > 0 for group in report["shadows"].values())
     trades = report["accounts"]["Options"]["trades"]
     assert {t["kind"] for t in trades} == {"CE", "PE"}
@@ -70,6 +74,15 @@ def test_demo_reports_and_downloads(client):
     assert len(records) == len(trades)
     assert float(records[0]["net"]) == trades[0]["net"]
     assert client.get("/api/template.csv").text.strip().split(",") == CSV_COLUMNS
+
+
+def test_no_futures_requests_or_settings(client):
+    payload = {"start": "2026-10-01", "end": "2026-10-02"}
+    for products in [["Futures"], ["Futures", "Options"], []]:
+        assert client.post("/api/sync", json={**payload, "products": products}).status_code == 422
+    for field in ("margin_pct", "future_stop_pct"):
+        assert client.post("/api/settings", json={field: 10}).status_code == 422
+    assert "margin" not in client.get("/api/template.csv").text
 
 
 def test_settings_and_research_jobs_persist(tmp_path, client):
@@ -103,7 +116,7 @@ def test_settings_and_research_jobs_persist(tmp_path, client):
 
 def test_async_import_and_cancel(client, tmp_path):
     header = ",".join(CSV_COLUMNS)
-    csv_data = header + "\n2026-04-02 09:15,INDEX,,,,,,22700,22712,22699,22711,0,,,,\n"
+    csv_data = header + "\n2026-04-02 09:15,INDEX,,,,,,22700,22712,22699,22711,0,,,\n"
     assert client.post("/api/import", files={"file": ("a.csv", csv_data)}).status_code == 200
     assert wait_job(client)["status"] == "complete"
     assert client.get("/api/market").json()[0]["bars"]["INDEX"] == 1

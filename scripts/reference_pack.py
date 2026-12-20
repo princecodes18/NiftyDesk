@@ -45,7 +45,7 @@ def build(folder: Path, target: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "folder", type=Path, help="Original NSE bhavcopy ZIPs and, if needed, contract GZ files"
+        "folder", type=Path, help="Original NSE bhavcopy ZIPs and optional contract GZ files"
     )
     parser.add_argument("--output", type=Path, default=Path("artifacts/nse-references.zip"))
     args = parser.parse_args()

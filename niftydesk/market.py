@@ -17,7 +17,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .domain import INDEX, MINUTES, Contract, Day, Settings, blank, clock, minute_of
+from . import legacy
+from .domain import INDEX, KINDS, MINUTES, Contract, Day, Settings, blank, clock, minute_of
 
 COLUMNS = ("open", "high", "low", "close", "volume", "open_interest")
 CSV_COLUMNS = [
@@ -29,7 +30,6 @@ CSV_COLUMNS = [
     "lot_size",
     "tick_size",
     *COLUMNS,
-    "margin",
     "session_close",
     "security_id",
 ]
@@ -81,12 +81,16 @@ def write_parquet(day: Day, path: Path):
 def read_parquet(path: Path):
     table = pq.read_table(path, use_threads=False)
     info = json.loads(table.schema.metadata[b"session"])
-    contracts = [Contract(**r) for r in info["contracts"]]
-    day = Day(info["date"], close=info["close"], notes=info["notes"])
+    day = Day(info["date"], close=info["close"], notes=legacy.notes(info["notes"]))
     ids = table.column("contract").to_numpy()
     minutes = table.column("minute").to_numpy()
     rows = np.stack([table.column(k).to_numpy() for k in COLUMNS], axis=1)
-    for n, contract in enumerate(contracts):
+    # Original positions index the Parquet rows. Filtering the list before
+    # enumeration would assign prices to the wrong strikes in older snapshots.
+    for n, item in enumerate(info["contracts"]):
+        if item["kind"] == "FUT":
+            continue
+        contract = Contract(**legacy.contract(item))
         day.add(contract)
         lo, hi = np.searchsorted(ids, [n, n + 1])
         if hi > lo:
@@ -114,7 +118,11 @@ class Market:
 
     def overview(self):
         with closing(self.connection()) as db:
-            return [json.loads(x[0]) for x in db.execute("SELECT stats FROM sessions ORDER BY day")]
+            stats = (
+                legacy.coverage(json.loads(x[0]))
+                for x in db.execute("SELECT stats FROM sessions ORDER BY day")
+            )
+            return [row for row in stats if any(row["bars"].values())]
 
     def get(self, iso: str):
         with closing(self.connection()) as db:
@@ -134,23 +142,22 @@ class Market:
         changed = []
         for row in self.overview():
             iso = row["date"]
-            if iso not in references or not any(row["bars"][k] for k in ("FUT", "CE", "PE")):
+            if iso not in references or not any(row["bars"][k] for k in ("CE", "PE")):
                 continue
             day = self.get(iso)
-            future, options, _ = day.listed(Settings())
-            future_expiry = future.expiry if future else ""
+            options, _ = day.listed(Settings())
             option_expiry = min((c.expiry for c in options.values()), default="")
             nearer = [
                 Contract(**c)
                 for c in references[iso]["contracts"]
-                if c["expiry"] < (future_expiry if c["kind"] == "FUT" else option_expiry)
+                if c["kind"] in ("CE", "PE") and c["expiry"] < option_expiry
             ]
             if not nearer:
                 continue
             for contract in nearer:
                 day.add(contract)
             day.notes = [n for n in day.notes if not n.startswith("Dhan sync")]
-            day.notes.append("Earlier front expiry found. Sync missing derivatives for this session.")
+            day.notes.append("Earlier option expiry found. Sync missing options for this session.")
             changed.append(day)
         return self.save(changed) if changed else 0
 
@@ -159,7 +166,7 @@ class Market:
         try:
             for day in days:
                 name = uuid.uuid4().hex + ".parquet"
-                counts = {"INDEX": 0, "FUT": 0, "CE": 0, "PE": 0}
+                counts = dict.fromkeys(KINDS, 0)
                 for key, data in day.bars.items():
                     counts[day.contracts[key].kind] += int(np.isfinite(data[:, 3]).sum())
                 cutoff = day.cutoff(Settings())
@@ -180,11 +187,25 @@ class Market:
             if not staged:
                 raise ValueError("No data rows found.")
             with closing(self.connection()) as db, db:
-                old = [
-                    row[0]
-                    for item in staged
-                    for row in db.execute("SELECT snapshot FROM sessions WHERE day=?", (item[0],))
-                ]
+                old = []
+                for iso, _, _ in staged:
+                    previous = db.execute(
+                        "SELECT snapshot, stats FROM sessions WHERE day=?", (iso,)
+                    ).fetchone()
+                    if not previous:
+                        continue
+                    name, stats = previous
+                    if json.loads(stats)["bars"].get("FUT"):
+                        # Retain the original mixed snapshot when the first options-only
+                        # update replaces it. It is never used for new simulations.
+                        db.execute(
+                            "CREATE TABLE IF NOT EXISTS legacy_sessions(day TEXT, snapshot TEXT PRIMARY KEY, stats TEXT)"
+                        )
+                        db.execute(
+                            "INSERT OR IGNORE INTO legacy_sessions VALUES(?,?,?)", (iso, name, stats)
+                        )
+                    else:
+                        old.append(name)
                 db.executemany("INSERT OR REPLACE INTO sessions VALUES(?,?,?)", staged)
         except Exception:
             for _, name, _ in staged:
@@ -198,9 +219,11 @@ class Market:
         return len(staged)
 
     def import_csv(self, path: Path, progress=lambda *_: None):
-        """Merge contracts by timestamp, replacing previous bars, never whole other books."""
+        """Merge index and option prices, ignoring retired rows in mixed exports."""
+        skipped = 0
 
         def read():
+            nonlocal skipped
             with path.open(encoding="utf-8-sig", newline="") as stream:
                 reader = csv.DictReader(stream)
                 if not REQUIRED.issubset(reader.fieldnames or []):
@@ -214,6 +237,12 @@ class Market:
                     try:
                         if None in row or None in row.values():
                             raise ValueError("Wrong number of columns.")
+                        kind = row["kind"].strip().upper()
+                        if kind == "FUT":
+                            skipped += 1
+                            continue
+                        if kind not in KINDS:
+                            raise ValueError("Use INDEX, CE or PE for NIFTY 50 candles.")
                         if row.get("underlying", "NIFTY").upper() not in ("NIFTY", "NIFTY 50"):
                             raise ValueError("Only NIFTY 50 is supported.")
                         timestamp = row["timestamp"].strip()
@@ -250,7 +279,6 @@ class Market:
                         minute = minute_of(timestamp[11:16])
                         if not 0 <= minute < session.close:
                             raise ValueError("Bar falls outside the regular session.")
-                        kind = row["kind"].strip().upper()
                         if kind == "INDEX":
                             contract = INDEX
                             if row.get("expiry") or row.get("strike", "") not in ("", "0"):
@@ -264,7 +292,6 @@ class Market:
                                 float(row["tick_size"]),
                                 row["series"].upper(),
                                 row.get("security_id", ""),
-                                float(row.get("margin") or 0),
                             )
                         existing = session.contracts.get(contract.key)
                         if existing and existing != contract:
@@ -276,16 +303,7 @@ class Market:
                                 contract.series,
                             ):
                                 raise ValueError("Conflicting lot sizes, series or tick sizes.")
-                            if (
-                                existing.margin
-                                and contract.margin
-                                and existing.margin != contract.margin
-                            ):
-                                raise ValueError("Conflicting margin.")
-                            if not existing.margin and contract.margin:
-                                session.contracts[contract.key] = contract
-                            else:
-                                contract = existing
+                            contract = existing
                         session.add(contract)
                         if (contract.key, minute) in seen:
                             raise ValueError("Duplicate contract and minute.")
@@ -299,5 +317,8 @@ class Market:
                         raise ValueError(f"CSV row {reader.line_num}: {exc}") from exc
                 if session is not None:
                     yield session
+                elif skipped:
+                    raise ValueError("No NIFTY index, call or put rows found. Use INDEX, CE or PE.")
 
-        return self.save(read())
+        sessions = self.save(read())
+        return sessions, skipped

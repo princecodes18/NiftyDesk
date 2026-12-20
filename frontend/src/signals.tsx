@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Cast, Database, FastForward, Pause, Play, PlugZap, SkipForward, Unplug } from 'lucide-react'
-import { amount, books, clock, colour, dateLabel, finished, longSource, price, Tools } from './types'
-import { BookIcon, Empty, Notice, Stat, Title, TradeTable } from './common'
+import { amount, clock, colour, dateLabel, finished, longSource, price, Tools } from './types'
+import { OptionIcon, Empty, Notice, Stat, Title, TradeTable } from './common'
 import { Spot } from './charts'
 import { Guards } from './risk'
 
@@ -18,9 +18,12 @@ export function Signals(t: Tools) {
   const [speed, setSpeed] = useState(5)
   const [original, setOriginal] = useState(true)
   const running = p?.status === 'playing'
-  const open = p && p.status !== 'incomplete' && books.some((b) => !!p.books[b].position)
+  const a = p?.books.Options
+  const pos = a?.position
+  const open = p && p.status !== 'incomplete' && !!pos
   const active = p && !finished(p)
   const stream = p?.mode === 'stream'
+  const trained = r.accounts.Options.trained
   const available = (!active || p?.status === 'paused' || p?.status === 'offline') && !open
   const dates = r.coverage
     .map((d) => d.date)
@@ -83,13 +86,13 @@ export function Signals(t: Tools) {
                   </select>
                 </label>
                 <label>
-                  Starting balances
+                  Starting balance
                   <select
                     value={original ? 'run' : 'new'}
                     onChange={(e) => setOriginal(e.target.value === 'run')}
                   >
-                    <option value="run">Saved run balances and settings</option>
-                    <option value="new">Fresh accounts with current limits</option>
+                    <option value="run">Saved balance and settings</option>
+                    <option value="new">Fresh account with current limits</option>
                   </select>
                 </label>
                 <button
@@ -109,11 +112,11 @@ export function Signals(t: Tools) {
           ) : (
             <>
               <p>
-                Start during regular NSE market hours. Reconnecting on the same day restores your session
-                with entries paused. Balances carry to the next trading day for the same report and
-                starting capital. No broker orders can be placed.
+                Start during regular NSE market hours. Reconnecting on the same day restores your
+                session with entries paused. The balance carries to the next trading day for the same
+                report and starting capital. No broker orders can be placed.
               </p>
-              {(!configured || r.source === 'demo') && (
+              {(!configured || r.source === 'demo' || !trained) && (
                 <Notice>
                   Verify local Dhan access and select a backtest trained on real market data. Synthetic
                   models stay offline.
@@ -122,7 +125,7 @@ export function Signals(t: Tools) {
               <div className="row">
                 <button
                   className="btn primary"
-                  disabled={busy || !configured || r.source === 'demo'}
+                  disabled={busy || !configured || r.source === 'demo' || !trained}
                   onClick={() => send('stream')}
                 >
                   <PlugZap />
@@ -141,7 +144,9 @@ export function Signals(t: Tools) {
                 <h2>
                   {stream ? 'Dhan stream' : 'Replay'} · {dateLabel(p.date)}
                 </h2>
-                <span className={'chip ' + (['playing', 'streaming'].includes(p.status) ? 'green' : '')}>
+                <span
+                  className={'chip ' + (['playing', 'streaming'].includes(p.status) ? 'green' : '')}
+                >
                   {p.status}
                 </span>
               </div>
@@ -237,62 +242,50 @@ export function Signals(t: Tools) {
           ))}
         </div>
       )}
-      {p && (
+      {p && a && (
         <>
-          <div className="grid two">
-            {books.map((b) => {
-              const a = p.books[b],
-                pos = a.position
-              return (
-                <section className="card stack" key={b}>
-                  <div className="between">
-                    <div className="row">
-                      <BookIcon book={b} />
-                      <h2>{b}</h2>
-                    </div>
-                    <b className={colour(a.total)}>{amount(a.total, true, true)}</b>
-                  </div>
-                  <div className="between wrap">
-                    <Stat label="Balance" value={amount(a.balance, true)} />
-                    <Stat label="Realized" value={amount(a.realized, true)} />
-                    <Stat label="Closed trades" value={a.trades} />
-                  </div>
-                  {a.unresolved && (
-                    <Notice warn>
-                      A prior stream ended with an unpriced position. This account is locked. A different
-                      market backtest can start a fresh series on the next trading day.
-                    </Notice>
-                  )}
-                  {a.pending && (
-                    <Notice warn>
-                      {p.status === 'incomplete'
-                        ? 'Unresolved exit · ' + a.pending + '. Closed P&L excludes this position.'
-                        : a.pending + ' awaiting an executable quote.'}
-                    </Notice>
-                  )}
-                  {pos ? (
-                    <>
-                      <h3>
-                        {pos.symbol} · {pos.side} × {pos.qty}
-                      </h3>
-                      <div className="between wrap">
-                        <Stat label="Entry" value={price(pos.entry)} />
-                        <Stat label="Stop" value={price(pos.stop)} />
-                        <Stat label="Last mark" value={price(pos.mark)} />
-                        <Stat
-                          label="Open P&L"
-                          value={amount(pos.net, true, true)}
-                          cls={colour(pos.net)}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <p>No open position</p>
-                  )}
-                </section>
-              )
-            })}
-          </div>
+          <section className="card stack">
+            <div className="between">
+              <div className="row">
+                <OptionIcon />
+                <h2>Options account</h2>
+              </div>
+              <b className={colour(a.total)}>{amount(a.total, true, true)}</b>
+            </div>
+            <div className="between wrap">
+              <Stat label="Balance" value={amount(a.balance, true)} />
+              <Stat label="Realized" value={amount(a.realized, true)} />
+              <Stat label="Closed trades" value={a.trades} />
+            </div>
+            {a.unresolved && (
+              <Notice warn>
+                A prior stream ended with an unpriced position. This account is locked. A different
+                market backtest can start a fresh series on the next trading day.
+              </Notice>
+            )}
+            {a.pending && (
+              <Notice warn>
+                {p.status === 'incomplete'
+                  ? 'Unresolved exit · ' + a.pending + '. Closed P&L excludes this position.'
+                  : a.pending + ' awaiting an executable quote.'}
+              </Notice>
+            )}
+            {pos ? (
+              <>
+                <h3>
+                  {pos.symbol} · {pos.side} × {pos.qty}
+                </h3>
+                <div className="between wrap">
+                  <Stat label="Entry" value={price(pos.entry)} />
+                  <Stat label="Stop" value={price(pos.stop)} />
+                  <Stat label="Last mark" value={price(pos.mark)} />
+                  <Stat label="Open P&L" value={amount(pos.net, true, true)} cls={colour(pos.net)} />
+                </div>
+              </>
+            ) : (
+              <p>No open position</p>
+            )}
+          </section>
           <section className="card flush">
             <div className="card-head between">
               <h2>Signal log</h2>

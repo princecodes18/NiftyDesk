@@ -3,8 +3,6 @@ import { Database, Download, FlaskConical, FolderClock, Play, RefreshCw, Upload 
 import {
   amount,
   api,
-  Book,
-  books,
   colour,
   Coverage,
   dateLabel,
@@ -19,14 +17,19 @@ import {
   today,
   Tools,
 } from './types'
-import { MetricsTable, AccountToggle, Empty, Issues, Modal, Notice, Stat, Title } from './common'
+import { MetricsTable, Empty, Issues, Modal, Notice, Stat, Title } from './common'
 import { Limits } from './risk'
 
 const demoDates = ['2024-12-01', '2026-11-30']
 type CandleTest = {
   date: string
   expected: number
-  feeds: { feed: string; status: 'sample' | 'error' | 'skipped'; minutes: number | null; note: string }[]
+  feeds: {
+    feed: string
+    status: 'sample' | 'error' | 'skipped'
+    minutes: number | null
+    note: string
+  }[]
 }
 
 function CandleResults({ result }: { result: CandleTest }) {
@@ -47,8 +50,8 @@ function CandleResults({ result }: { result: CandleTest }) {
         </div>
       ))}
       <small>
-        Counts run through 15:20 IST. Derivatives need positive volume. Sync to verify contract prices
-        and save the candles.
+        Counts run through 15:20 IST. Options need positive volume. Sync to verify contract prices and
+        save the candles.
       </small>
     </div>
   )
@@ -64,8 +67,9 @@ function CoverageList({ data }: { data: Coverage[] }) {
       />
     )
   const incomplete = (d: Coverage) =>
-    Object.values(d.priced ?? d.bars).some((x) => x < (d.expected ?? d.required ?? 1)) ||
-    d.notes.some((n) => !n.startsWith('Dhan sync'))
+    (['INDEX', 'CE', 'PE'] as const).some(
+      (k) => (d.priced ?? d.bars)[k] < (d.expected ?? d.required ?? 1),
+    ) || d.notes.some((n) => !n.startsWith('Dhan sync'))
   const problems = data.filter(incomplete)
   return (
     <div className="stack">
@@ -90,7 +94,6 @@ function CoverageList({ data }: { data: Coverage[] }) {
               <th>Date</th>
               <th>Expected</th>
               <th>Index</th>
-              <th>FUT</th>
               <th>Calls</th>
               <th>Puts</th>
               <th>Status</th>
@@ -101,7 +104,7 @@ function CoverageList({ data }: { data: Coverage[] }) {
               <tr key={d.date}>
                 <td>{dateLabel(d.date)}</td>
                 <td>{d.expected ?? d.required ?? '—'}</td>
-                {(['INDEX', 'FUT', 'CE', 'PE'] as const).map((k) => (
+                {(['INDEX', 'CE', 'PE'] as const).map((k) => (
                   <td
                     key={k}
                     className={
@@ -122,7 +125,7 @@ function CoverageList({ data }: { data: Coverage[] }) {
       </div>
       <small>
         Minutes with at least one price in each group through{' '}
-        {data[0].expected ? 'the report cutoff' : '15:20 IST or an earlier session cutoff'}. Derivatives
+        {data[0].expected ? 'the report cutoff' : '15:20 IST or an earlier session cutoff'}. Options
         require positive volume. A complete row can still have gaps for an individual strike. Entirely
         absent dates are not listed.
       </small>
@@ -138,7 +141,6 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
   const [to, setTo] = useState(yesterday)
   const [from, setFrom] = useState(String(+yesterday.slice(0, 4) - 2) + yesterday.slice(4))
   const [depth, setDepth] = useState(3)
-  const [products, setProducts] = useState<string[]>(books)
   const [resume, setResume] = useState(true)
   const [repair, setRepair] = useState(false)
   const [check, setCheck] = useState<'nse' | 'dhan' | null>(null)
@@ -151,11 +153,11 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
   const busyJob = s.job?.status === 'running'
   const missing = (rows ?? []).filter((row) => {
     const counts = row.priced ?? row.bars
-    return counts.INDEX > 0 && Math.min(counts.FUT, counts.CE, counts.PE) < (row.required ?? 366)
+    return counts.INDEX > 0 && Math.min(counts.CE, counts.PE) < (row.required ?? 366)
   })
   const blocked = missing.filter((d) =>
     d.notes.some(
-      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan derivatives skipped'),
+      (n) => n.includes('NSE session reference unavailable') || n.includes('Dhan options skipped'),
     ),
   ).length
   const checkReference = async (file?: File) => {
@@ -240,8 +242,8 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                         blocked +
                         ' ' +
                         (blocked === 1 ? 'date' : 'dates') +
-                        '. Dhan received no derivative requests for those failed lookups.'
-                      : 'Some dates have incomplete derivative prices.'}{' '}
+                        '. Dhan received no option requests for those failed lookups.'
+                      : 'Some dates have incomplete option prices.'}{' '}
                     Reuse the saved index candles to check the missing contracts.
                   </span>
                   <div className="row">
@@ -259,7 +261,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                       }}
                     >
                       <RefreshCw />
-                      Retry missing derivatives
+                      Retry missing options
                     </button>
                   </div>
                 </div>
@@ -275,7 +277,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
         {view === 'Dhan API' && (
           <>
             <div className="between wrap">
-              <h3>DhanHQ market data</h3>
+              <h3>DhanHQ · NIFTY 50 and options</h3>
               <span className={'chip ' + (s.dhan_configured ? 'green' : 'amber')}>
                 {s.dhan_configured ? 'Credentials found' : 'Not configured'}
               </span>
@@ -313,7 +315,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 if (
                   await send(
                     'sync',
-                    { start: from, end: to, products, depth, resume, repair_only: repair },
+                    { start: from, end: to, depth, resume, repair_only: repair },
                     setMsg,
                   )
                 )
@@ -405,38 +407,20 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 {feedback && <Notice warn={feedback.error}>{feedback.message}</Notice>}
                 {sample && <CandleResults result={sample} />}
               </div>
-              <div className="row wrap">
-                {books.map((b) => (
-                  <label key={b} className="check">
-                    <input
-                      type="checkbox"
-                      checked={products.includes(b)}
-                      onChange={(e) =>
-                        setProducts(
-                          e.target.checked ? [...products, b] : products.filter((v) => v !== b),
-                        )
-                      }
-                    />
-                    {b}
-                  </label>
-                ))}
-              </div>
-              {products.includes('Options') && (
-                <label>
-                  Download range around ATM
-                  <select value={depth} onChange={(e) => setDepth(+e.target.value)}>
-                    {[1, 2, 3, 5, 10].map((i) => (
-                      <option key={i} value={i}>
-                        ± {i} strikes
-                      </option>
-                    ))}
-                  </select>
-                  <small>
-                    Use a wider range for held contracts that move away from ATM. Some expiries have
-                    limited depth.
-                  </small>
-                </label>
-              )}
+              <label>
+                Download range around ATM
+                <select value={depth} onChange={(e) => setDepth(+e.target.value)}>
+                  {[1, 2, 3, 5, 10].map((i) => (
+                    <option key={i} value={i}>
+                      ± {i} strikes
+                    </option>
+                  ))}
+                </select>
+                <small>
+                  Use a wider range for held contracts that move away from ATM. Some expiries have
+                  limited depth.
+                </small>
+              </label>
               <label className="check">
                 <input
                   type="checkbox"
@@ -444,7 +428,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                   disabled={!repair && !missing.length}
                   onChange={(e) => setRepair(e.target.checked)}
                 />
-                Only retry missing derivatives on saved index dates
+                Only retry missing options on saved index dates
               </label>
               {!repair && (
                 <label className="check">
@@ -463,17 +447,17 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 </Notice>
               ) : (
                 <Notice>
-                  Two years can take hours. Start with a short test. Each finished session is saved.
-                  Expired futures may require a CSV import.
+                  Two years can take hours. Start with a short test. Each finished session is saved. For
+                  a gap in a held strike, widen the range or import its exact candles.
                 </Notice>
               )}
               <div className="row end">
                 <button
                   className="btn primary"
-                  disabled={!s.dhan_configured || busy || busyJob || checking || !products.length}
+                  disabled={!s.dhan_configured || busy || busyJob || checking}
                 >
                   <Download />
-                  {repair ? 'Sync missing derivatives' : 'Sync market data'}
+                  {repair ? 'Sync missing options' : 'Sync market data'}
                 </button>
               </div>
             </form>
@@ -484,8 +468,8 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
             <h3>Import NIFTY 50 candles</h3>
             <p>
               Use one-minute bars in ascending session date order. Each timestamp is the minute start in
-              IST. Supply an INDEX row and the actual FUT, CE or PE rows for each minute you want to
-              test.
+              IST. Use INDEX for NIFTY 50, CE for calls and PE for puts. When you import a mixed file,
+              only these three types are saved.
             </p>
             <div className="row">
               <a className="btn secondary" href="/api/template.csv" download>
@@ -494,11 +478,11 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
               </a>
             </div>
             <div className="csv-example">
-              <code>2026-04-02 09:15,INDEX,,,,,,22700,22712,22699,22711,0,,,,</code>
+              <code>2026-04-02 09:15,INDEX,,,,,,22700,22712,22699,22711,0,,,</code>
             </div>
             <p>
-              Derivatives need expiry, lot size, rupee tick size, volume and series (W or M). Options
-              also need a strike. See the included sample and data guide.
+              Each option needs its actual strike, expiry, lot size, tick size in rupees, volume and
+              weekly (W) or monthly (M) series. See the included sample and data guide.
             </p>
             <label className="file-field">
               <Upload size={22} />
@@ -539,7 +523,7 @@ function Benchmark({ label, m }: { label: string; m: Metric | null }) {
       <td>{num(m.trades)}</td>
       <td>{pct(m.win_pct)}</td>
       <td>{decimal(m.profit_factor)}</td>
-      <td>{decimal(m.sharpe)}</td>
+      <td>{m.unresolved?.length ? '—' : decimal(m.sharpe)}</td>
       <td>{pct(m.drawdown)}</td>
       <td>{amount(m.fees)}</td>
       <td className={'bold ' + colour(m.net)}>{amount(m.net, true, true)}</td>
@@ -554,9 +538,11 @@ export function Backtest(t: Tools) {
   const [runs, setRuns] = useState<Run[]>([])
   const [data, setData] = useState<Coverage[]>([])
   const [cfg, setCfg] = useState(s.settings)
-  const [book, setBook] = useState<Book>('Futures')
   const [show, setShow] = useState(false)
-  const a = r.accounts[book]
+  const a = r.accounts.Options
+  const gap = a.metrics.unresolved?.[0]
+  const holdoutBlocked = r.full && gap && gap.date < r.replay_start
+  const holdout = a.holdout && gap ? { ...a.holdout, unresolved: [gap] } : a.holdout
   useEffect(() => {
     api<Run[]>('runs')
       .then(setRuns)
@@ -647,15 +633,17 @@ export function Backtest(t: Tools) {
       <section className="card stack">
         <div className="between wrap">
           <div>
-            <h2>Selected results</h2>
+            <h2>Options results</h2>
             <p>
               {longSource(r.source)} · {dateLabel(r.test_start)} – {dateLabel(r.test_end)}
             </p>
           </div>
-          <AccountToggle value={book} onChange={setBook} />
         </div>
         <div className="tiles">
-          <Stat label="Data sessions" value={num(a.available_days) + ' / ' + num(r.sessions)} />
+          <Stat
+            label="Days with calls and puts"
+            value={num(a.available_days) + ' / ' + num(r.sessions)}
+          />
           <Stat
             label="Gross P&L"
             value={amount(a.metrics.gross, true, true)}
@@ -682,11 +670,18 @@ export function Backtest(t: Tools) {
             <Benchmark label="Double slippage" m={a.stress} />
             <Benchmark label="Momentum" m={a.momentum} />
             <Benchmark label="Cash" m={a.cash} />
-            <Benchmark label="ML · holdout only" m={a.holdout} />
+            {holdoutBlocked ? (
+              <tr>
+                <td className="bold">ML · holdout only</td>
+                <td colSpan={7}>Not evaluated. Trading stopped before the holdout.</td>
+              </tr>
+            ) : (
+              <Benchmark label="ML · holdout only" m={holdout} />
+            )}
           </tbody>
         </MetricsTable>
         <p>
-          Momentum takes unfiltered breakouts, using ATM for options. Cash earns zero. Double slippage
+          Momentum buys an ATM call or put on each eligible breakout. Cash earns zero. Double slippage
           keeps the model forecasts fixed. Drawdown uses closed trades and Sharpe uses daily returns.
         </p>
         <details>
@@ -715,9 +710,9 @@ export function Backtest(t: Tools) {
       <section className="card stack">
         <h2>Model validation</h2>
         <p>
-          Two histogram gradient boosting models estimate net profit per lot. Each fit uses closed,
-          priced trades strictly before its test window. At least 80 eligible examples are required per
-          account.
+          One gradient boosting model estimates net profit per lot for calls and puts. Each fit uses
+          only priced setups before its evaluation window. It needs at least{' '}
+          {num(r.minimum_samples ?? 80)} examples.
         </p>
         <div className="scroll">
           <table>
@@ -725,7 +720,6 @@ export function Backtest(t: Tools) {
               <tr>
                 <th>Training through</th>
                 <th>Evaluation window</th>
-                <th>Futures examples</th>
                 <th>Options examples</th>
                 <th>Phase</th>
               </tr>
@@ -737,7 +731,6 @@ export function Backtest(t: Tools) {
                   <td>
                     {dateLabel(f.test_start)} – {dateLabel(f.test_end)}
                   </td>
-                  <td>{num(f.samples.Futures)}</td>
                   <td>{num(f.samples.Options)}</td>
                   <td>
                     <span className={'chip ' + (f.holdout ? 'indigo' : '')}>
