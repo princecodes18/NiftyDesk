@@ -125,7 +125,10 @@ class Exercise:
         if page.locator(".job").count():
             self.button("Dismiss notification").click()
         self.button("Run backtest").click()
-        expect(page.locator(".job")).to_contain_text("ICT V1 saved", timeout=480000)
+        # The full 21-account comparison also trains the ranked reference.
+        # Allow slower local machines to finish before timing out the UI test.
+        timeout = 1_200_000 if strategy == "compare" and not short else 480_000
+        expect(page.locator(".job")).to_contain_text("ICT V1 saved", timeout=timeout)
         state = self.app.state()
         assert state["run_id"] != previous and state["strategy"] == strategy
         expect(page.locator(".ict-header")).to_contain_text(state["run_id"][-8:])

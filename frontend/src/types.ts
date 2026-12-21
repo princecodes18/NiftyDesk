@@ -304,19 +304,31 @@ export const price = (n?: number | null) => (n == null ? '—' : fixed.format(n)
 export const num = (n: number) => fmt.format(n)
 export const decimal = (n?: number | null) => (n == null ? '—' : n.toFixed(2))
 export const colour = (n?: number | null) => (!n ? '' : n > 0 ? 'positive' : 'negative')
+// Avoid creating hundreds of locale formatters when the session table or
+// replay selector is updated. Day labels always use UTC for stored ISO dates.
+const dayFormat = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
+const shortDayFormat = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'UTC',
+})
+const monthFormat = new Intl.DateTimeFormat('en-GB', {
+  month: 'short',
+  year: '2-digit',
+  timeZone: 'UTC',
+})
+const calendarText = (iso: string, format: Intl.DateTimeFormat) => {
+  const day = new Date(iso + 'T12:00:00Z')
+  return Number.isNaN(day.getTime()) ? '—' : format.format(day)
+}
 export const dateLabel = (iso: string, year = true) =>
-  new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    ...(year ? { year: 'numeric' } : {}),
-    timeZone: 'UTC',
-  })
-export const monthLabel = (iso: string) =>
-  new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', {
-    month: 'short',
-    year: '2-digit',
-    timeZone: 'UTC',
-  })
+  calendarText(iso, year ? dayFormat : shortDayFormat)
+export const monthLabel = (iso: string) => calendarText(iso, monthFormat)
 export const clock = (v: number) =>
   String(Math.floor((555 + v) / 60)).padStart(2, '0') + ':' + String((555 + v) % 60).padStart(2, '0')
 export const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10)

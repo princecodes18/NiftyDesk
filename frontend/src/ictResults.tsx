@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { ArrowRight, BookOpen, Play } from 'lucide-react'
 import { Empty, Notice, Stat } from './common'
 import { LineChart } from './charts'
@@ -379,7 +379,7 @@ function issue(c: SessionCoverage) {
   )
 }
 
-function Coverage({ r }: { r: IctReport }) {
+const Coverage = memo(function Coverage({ r }: { r: IctReport }) {
   const [only, setOnly] = useState(false)
   const problems = r.coverage.filter(issue)
   const data = only ? problems : r.coverage
@@ -447,7 +447,7 @@ function Coverage({ r }: { r: IctReport }) {
       </div>
     </details>
   )
-}
+})
 
 export function IctResults(t: IctTools) {
   const r = t.report

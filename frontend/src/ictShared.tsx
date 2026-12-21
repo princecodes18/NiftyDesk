@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { AlertTriangle, FlaskConical } from 'lucide-react'
 import { amount, dateLabel, Gap, longSource, num } from './types'
 import {
@@ -234,7 +234,7 @@ export function useStudyDate(t: IctTools) {
   ] as const
 }
 
-export function DateOptions({
+export const DateOptions = memo(function DateOptions({
   r,
   account,
   clock = false,
@@ -265,7 +265,7 @@ export function DateOptions({
       })}
     </>
   )
-}
+})
 
 export function Provenance({ t }: { t: IctTools }) {
   const { report: r, state } = t

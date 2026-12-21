@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Database, Download, FlaskConical, FolderClock, Play, RefreshCw, Upload } from 'lucide-react'
 import {
   amount,
@@ -71,7 +71,7 @@ function CandleResults({ result }: { result: CandleTest }) {
   )
 }
 
-function CoverageList({ data }: { data: Coverage[] }) {
+const CoverageList = memo(function CoverageList({ data }: { data: Coverage[] }) {
   const [show, setShow] = useState(false)
   if (!data.length)
     return (
@@ -145,7 +145,7 @@ function CoverageList({ data }: { data: Coverage[] }) {
       </small>
     </div>
   )
-}
+})
 
 export function DataSources({ t, close }: { t: SharedTools; close: () => void }) {
   const { state: s, send, busy } = t

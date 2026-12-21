@@ -34,7 +34,7 @@ class PremiumExercise(Exercise):
         if self.screens:
             self.page.mouse.move(2, 2)
             self.page.evaluate("document.fonts.ready")
-            box.screenshot(path=self.screens / f"{name}.png", animations="disabled")
+            box.screenshot(path=self.screens / f"{name}.png", animations="disabled", timeout=90000)
 
     def launch(self):
         page = self.page
