@@ -12,6 +12,8 @@ from ..ict_v1.config import V1, digest
 from ..ict_v1.engine import Engine
 from ..ict_v1.references import doubled
 from ..ict_v1.replay import Replay
+from .premium import STRATEGY, PremiumSession
+from .premium_study import POLICIES
 from .study import SCHEMA, Study, StudyError
 
 
@@ -50,6 +52,11 @@ class Playback:
                 closing = previous["settled_equity"] if previous["incomplete"] else previous["equity"]
                 net = round(closing - cfg.capital, 2)
             holes = [row for row in acct["unresolved"] if row["date"] < iso]
+            premium = info["strategy"] == STRATEGY and study.account.removesuffix(".2x") != "raid"
+            base = cfg
+            if premium:
+                rule = POLICIES[study.account.removesuffix(".2x")]
+                cfg = rule.effective(cfg)
             self.replay = Replay(
                 self.day,
                 prior,
@@ -59,6 +66,15 @@ class Playback:
                 exits=policy,
                 holdout=held,
             )
+            if premium:
+                self.replay.session = PremiumSession(
+                    self.day,
+                    base,
+                    rule,
+                    info["premium"]["target"],
+                    account=self.replay.session.account,
+                    holdout=held,
+                )
             self.engine = self.replay.engine
             if self.engine.config_hash != acct["config_hash"]:
                 raise StudyError("The saved execution settings do not match this ICT version.")
@@ -77,7 +93,11 @@ class Playback:
             order = session.order
             before = session.blocked
             self.replay.step()
-            changed = session.order is not order or session.blocked != before
+            # Tightening a stop is not an execution. Pause on entries, slices,
+            # final sales and a new lock, including an unresolved holding.
+            changed = (session.order.qty if session.order else 0) != (
+                order.qty if order else 0
+            ) or session.blocked != before
         else:
             self.engine.push(stamp(self.day.date, i), self.day.index[i])
         if isfinite(self.day.index[i, C]):
@@ -143,6 +163,15 @@ class Playback:
                     float(bar[O]), -1, order.contract.tick, session.settings.slippage_ticks
                 )
             position = position_view(order, mark, session.settings)
+            if isinstance(session, PremiumSession):
+                position.update(
+                    net=session.open_net(mark) if mark is not None else None,
+                    initial_stop=session.initial.stop,
+                    initial_qty=session.initial.qty,
+                    close_stop=session.soft,
+                    partial=session.partial,
+                    trail_moves=session.moves.copy(),
+                )
             equity = round(equity + position["net"], 2) if mark is not None else None
         if acct.unresolved:
             equity = None
@@ -159,6 +188,12 @@ class Playback:
             "daily_lock": session.today <= -session.settings.daily_loss,
             "last_exit": session.last_exit,
         }
+        if isinstance(session, PremiumSession):
+            book.update(
+                waiting=session.waiting.view() if session.waiting else None,
+                profit_lock=session.lock,
+                daily_target=session.spec["daily_target"],
+            )
         info.update(
             book=book,
             decisions=acct.decisions.copy(),

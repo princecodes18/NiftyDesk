@@ -304,8 +304,8 @@ class Runtime:
             self.require_breakout()
             return self._begin("sync", lambda: sync(self.market, progress=self._progress, **params))
 
-    def _ict_research(self, source, start, end, cfg, strategy, verified, mode):
-        ict_study.validate_request(strategy, source, start, end, cfg, verified, mode)
+    def _ict_research(self, source, start, end, cfg, strategy, verified, mode, daily_target):
+        ict_study.validate_request(strategy, source, start, end, cfg, verified, mode, daily_target)
         key = ict_study.PREFIX + uuid.uuid4().hex
 
         def run():
@@ -317,7 +317,17 @@ class Runtime:
             stage = Path(tempfile.mkdtemp(prefix=".preparing-", dir=self.ict.root))
             try:
                 meta = ict_study.prepare(
-                    stage, key, self.market, source, start, end, cfg, strategy, verified, self._progress
+                    stage,
+                    key,
+                    self.market,
+                    source,
+                    start,
+                    end,
+                    cfg,
+                    strategy,
+                    verified,
+                    self._progress,
+                    daily_target,
                 )
                 with self.lock:
                     self._progress(0.995, "Publishing verified ICT study")
@@ -363,9 +373,14 @@ class Runtime:
         mode: BacktestMode = "strict",
         strategy="ranked",
         verified_contracts=False,
+        daily_target=None,
     ):
         if strategy != "ranked":
-            return self._ict_research(source, start, end, cfg, strategy, verified_contracts, mode)
+            return self._ict_research(
+                source, start, end, cfg, strategy, verified_contracts, mode, daily_target
+            )
+        if daily_target is not None:
+            raise ValueError("The daily profit target is only for the raid premium study.")
         if verified_contracts:
             raise ValueError("Contract verification belongs to an ICT market study.")
         if start >= end:

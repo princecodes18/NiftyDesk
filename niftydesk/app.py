@@ -23,6 +23,7 @@ from .domain import BUCKETS, BacktestMode, Settings, Strict
 from .downloads import csv_download
 from .history import check_candles
 from .ict.api import router as ict_router
+from .ict.premium import MAX_LOTS, STRATEGY
 from .ict.study import StrategyChoice
 from .market import CSV_COLUMNS
 from .nse import PACK_LIMIT, import_pack
@@ -38,9 +39,14 @@ class ResearchRequest(Strict):
     mode: BacktestMode = "strict"
     strategy: StrategyChoice = "ranked"
     verified_contracts: StrictBool = False
+    daily_target: float | None = Field(default=None, gt=0, le=1e9, strict=True)
 
     @model_validator(mode="after")
     def check_strategy(self):
+        if self.daily_target is not None and self.strategy != STRATEGY:
+            raise ValueError("Only the raid premium study has a daily profit target.")
+        if self.strategy == STRATEGY and self.settings.max_lots > MAX_LOTS:
+            raise ValueError("The raid premium study accepts up to six lots.")
         if self.strategy == "ranked" and self.verified_contracts:
             raise ValueError("The ranked breakout does not use an ICT verification flag.")
         if self.strategy != "ranked" and self.mode != "strict":
@@ -302,6 +308,7 @@ def create_app(root: Path | None = None):
             mode=params.mode,
             strategy=params.strategy,
             verified_contracts=params.verified_contracts,
+            daily_target=params.daily_target,
         )
 
     @app.post("/api/check")

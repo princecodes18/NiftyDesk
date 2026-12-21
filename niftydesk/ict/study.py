@@ -19,11 +19,13 @@ from ..domain import IST, Day, Settings, Strict
 from ..ict_v1 import __version__, evaluation, inputs
 from ..ict_v1.config import FREEZE_HASH, V1, config_hash, default_settings, digest
 from ..market import Market, write_parquet
+from . import premium_study
+from .premium import MAX_LOTS, STRATEGY
 
 SCHEMA = 1
 PREFIX = "ict1-"
 StrategyChoice = Literal[
-    "ranked", "raid", "raid_ladder", "pm_sweep", "open_reclaim", "compare", "diagnose"
+    "ranked", "raid", "raid_premium", "raid_ladder", "pm_sweep", "open_reclaim", "compare", "diagnose"
 ]
 Progress = Callable[[float, str], None]
 
@@ -41,9 +43,20 @@ def fingerprint(path: Path) -> str:
         return file_digest(src, "sha256").hexdigest()
 
 
-def validate_request(strategy, source, start, end, settings, verified, mode="strict"):
-    if strategy not in (*V1.series, "compare", "diagnose") or source not in ("market", "demo"):
+def validate_request(
+    strategy, source, start, end, settings, verified, mode="strict", daily_target=None
+):
+    if strategy not in (*V1.series, "compare", "diagnose", STRATEGY) or source not in (
+        "market",
+        "demo",
+    ):
         raise StudyError("Choose an ICT V1 setup, comparison or index diagnostics.")
+    if strategy == STRATEGY:
+        if settings.max_lots > MAX_LOTS:
+            raise StudyError("The raid premium study accepts up to six whole lots.")
+        premium_study.protocol(settings, daily_target)
+    elif daily_target is not None:
+        raise StudyError("Choose the raid premium study for a daily profit target.")
     if mode != "strict":
         raise StudyError("ICT always suspends an unpriced holding. Exploratory exits are unavailable.")
     if type(verified) is not bool or (verified and (source != "market" or strategy == "diagnose")):
@@ -178,14 +191,19 @@ def prepare(
     strategy: str,
     verified: bool,
     progress: Progress,
+    daily_target: float | None = None,
 ):
     """Build a complete private study in a new staging directory. Never publish from here."""
+    premium = strategy == STRATEGY
     tape, hashes = _freeze(folder, market, source, start, end, verified, progress)
     index = {d: i for i, d in enumerate(tape.dates, 1)}
 
     def read(iso):
         i = index[iso]
-        progress(0.21 + 0.66 * (i - 1) / len(index), f"Evaluating {iso} · {i} of {len(index)}")
+        progress(
+            0.21 + (0.52 if premium else 0.66) * (i - 1) / len(index),
+            f"Evaluating {iso} · {i} of {len(index)}",
+        )
         day = tape.get(iso)
         if i == len(index) and strategy == "compare" and tape.allow_options:
             progress(0.87, "Evaluating independent benchmark accounts")
@@ -193,11 +211,13 @@ def prepare(
 
     report = evaluation.evaluate(
         replace(tape, get=read),
-        strategy=strategy if strategy in V1.series else None,
+        strategy="raid" if premium else strategy if strategy in V1.series else None,
         settings=settings,
         signals_only=strategy == "diagnose",
         reconcile=strategy == "compare",
     )
+    if premium:
+        premium_study.augment(report, tape, settings, daily_target, progress)
     progress(0.90, "Saving decisions and closed trades")
     _index(folder / "journal.sqlite", report, progress)
     report.update(
@@ -284,6 +304,10 @@ class Study:
                 or info["snapshot_hash"] != digest(raw["sessions"])
             ):
                 raise ValueError
+            if info["strategy"] == STRATEGY:
+                premium_study.validate_saved(info)
+                if info["accounts"] and account is None:
+                    account = premium_study.PRIMARY
             choices = info["accounts"] or info["diagnostics"]
             return cls(folder, info, raw["sessions"], account or next(iter(choices))).select(account)
         except StudyError:

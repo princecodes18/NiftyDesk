@@ -8,7 +8,7 @@ from pydantic import Field, StrictBool, model_validator
 
 from ..domain import Strict
 from ..downloads import csv_download
-from .study import Filters, encode
+from .study import Filters, StudyError, encode
 
 router = APIRouter(prefix="/api/ict")
 Speed = Literal[1, 5, 15, 30]
@@ -113,6 +113,21 @@ def trades_csv(study, params):
         "stt",
     ]
     account = study.summary["accounts"].get(study.account)
+    if account and account.get("policy_hash"):
+        fields += [
+            "policy_hash",
+            "return_high",
+            "confirm_price",
+            "confirm_spot",
+            "check_at",
+            "active_stop",
+            "close_stop",
+            "partial",
+            "trail_moves",
+            "final_qty",
+            "final_exit",
+            "daily_target",
+        ]
     rows = [fields]
     for item in study.journal(params)["rows"]:
         data = {
@@ -125,12 +140,66 @@ def trades_csv(study, params):
             "version": study.summary["version"],
             "config_hash": account["config_hash"],
             "input_hash": study.summary["input_hash"],
+            "policy_hash": account.get("policy_hash"),
+            "daily_target": study.summary.get("premium", {})
+            .get("policies", {})
+            .get(study.account, {})
+            .get("daily_target"),
             "strike": item["contract"].split("/")[-1],
         }
         rows.append(
             [encode(data[f]) if isinstance(data.get(f), (list, dict)) else data.get(f) for f in fields]
         )
     return csv_download(rows, f"niftydesk-ict-{study.account}.csv")
+
+
+@router.get("/review.csv")
+def review(request: Request, run_id: str, account: str, kind: Literal["stops", "locks"]):
+    study = selected(request, run_id, account)
+    data = study.summary["accounts"].get(account, {})
+    key = "stop_review" if kind == "stops" else "lock_review"
+    if key not in data:
+        raise StudyError("Choose a matching priced raid premium account.")
+    if kind == "stops":
+        fields = [
+            "date",
+            "contract",
+            "kind",
+            "expiry_day",
+            "entry_time",
+            "stop_time",
+            "quantity",
+            "entry",
+            "stop",
+            "exit",
+            "actual_net",
+            "protection",
+            "target",
+            "spot_low",
+            "spot_high",
+            "timing",
+            "reason",
+            "later_time",
+            "later_price",
+            "later_net",
+            "difference",
+        ]
+    else:
+        fields = [
+            "date",
+            "time",
+            "basis",
+            "target",
+            "observed_net",
+            "final_net",
+            "unlocked_net",
+            "difference",
+        ]
+    rows = [["run_id", "account", "policy_hash", "review", *fields]]
+    label = "Hypothetical spot exit" if kind == "stops" else "Profit lock vs unlocked"
+    for item in data[key]["rows"]:
+        rows.append([run_id, account, data["policy_hash"], label, *(item[f] for f in fields)])
+    return csv_download(rows, f"niftydesk-raid-{account}-{kind}.csv")
 
 
 @router.post("/replay")
