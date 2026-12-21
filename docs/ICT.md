@@ -1,5 +1,7 @@
 # NiftyDesk · ICT V1
 
+For the combined **NiftyDesk-Raid-Premium.zip** release, follow the [new installation and patch steps](RAID_PREMIUM.md). This guide documents the original V1 archive and its four setups. They remain available in the combined release.
+
 **Historical NIFTY 50 options research** &nbsp; / &nbsp; Version 1.0.0 &nbsp; / &nbsp; Local installation
 
 Start in a separate folder to leave your existing application, settings and trading history untouched. The ZIP contains the complete application and built dashboard. No broker credentials, Node installation or market downloads are needed to try it.

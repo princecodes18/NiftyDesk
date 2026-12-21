@@ -11,6 +11,8 @@ export function lockStatus(p: Playback) {
   if (!p.book) return 'Index only'
   if (p.unresolved.length) return 'Unresolved · Blocked'
   if (p.book.daily_lock) return 'Daily loss lock'
+  if (p.book.profit_lock) return 'Daily profit lock'
+  if (p.book.waiting) return 'Awaiting confirmation'
   if (p.book.blocked) return 'Entries blocked'
   if (p.book.pending) return 'Exit pending'
   if (p.book.position) return 'Position open'
@@ -57,12 +59,26 @@ function ClockStatus({ p, t }: { p: Playback; t: IctTools }) {
             <Stat label="Opening equity" value={amount(book.opening, true)} />
             <Stat label="Current equity" value={amount(book.equity, true)} />
             <Stat
-              label="Closed P&L today"
+              label={book.position?.partial ? 'Realized P&L today' : 'Closed P&L today'}
               value={amount(book.settled_net, true, true)}
               cls={colour(book.settled_net)}
             />
             <Stat label="Closed trades" value={p.trades.length} />
           </div>
+        )}
+        {book?.waiting && (
+          <Notice>
+            {book.waiting.contract} · Signal {book.waiting.signal_time}. Waiting until{' '}
+            {book.waiting.check_at} IST for a completed premium close above{' '}
+            {amount(book.waiting.return_high, true)}. No position yet.
+          </Notice>
+        )}
+        {book?.profit_lock && (
+          <Notice>
+            Daily profit lock at {book.profit_lock.time} IST · {book.profit_lock.basis} · Observed net{' '}
+            {amount(book.profit_lock.observed_net, true, true)} against{' '}
+            {amount(book.profit_lock.target, true)}. New entries are blocked until the next session.
+          </Notice>
         )}
         {book?.daily_lock && (
           <Notice warn>Daily loss threshold reached. Later entries are locked for this session.</Notice>
@@ -79,7 +95,19 @@ function ClockStatus({ p, t }: { p: Playback; t: IctTools }) {
             </div>
             <div className="ict-small-grid">
               <Stat label={'Bought · ' + position.entry_time} value={amount(position.entry, true)} />
-              <Stat label="Premium stop" value={amount(position.stop, true)} />
+              <Stat
+                label={position.trail_moves?.length ? 'Trailing stop' : 'Premium stop'}
+                value={amount(position.stop, true)}
+              />
+              {position.close_stop != null && (
+                <Stat label="Close trigger" value={amount(position.close_stop, true)} />
+              )}
+              {position.partial && (
+                <Stat
+                  label={position.partial.time + ' · Sold ' + position.partial.qty}
+                  value={amount(position.partial.exit, true)}
+                />
+              )}
               <Stat label="Exit mark" value={amount(position.mark, true)} />
               <Stat
                 label="Open P&L"
@@ -134,7 +162,13 @@ export function IctReplay(t: IctTools) {
   const editable = !!p && ['paused', 'playing'].includes(p.status)
   const selection = { run_id: r.id, account }
   const start = () =>
-    send('ict/replay', { ...selection, date_iso: date, speed, pause_on_fill: pause, play: true })
+    send('ict/replay', {
+      ...selection,
+      date_iso: date,
+      speed,
+      pause_on_fill: pause,
+      play: true,
+    })
   const control = (action: string, speed?: number) =>
     send('ict/control', { ...selection, replay_id: p?.id, action, speed })
   return (

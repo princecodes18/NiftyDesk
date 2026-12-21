@@ -231,12 +231,28 @@ export function Details({ trade: t, onClose }: { trade: Trade; onClose: () => vo
         <div className="quote-line">
           <Stat label={'Entry · ' + t.entry_time} value={amount(t.entry, true)} />
           <ArrowRight size={18} />
-          <Stat label={'Exit · ' + t.exit_time} value={amount(t.exit, true)} />
+          <Stat
+            label={t.partial ? 'Average sale' : 'Exit · ' + t.exit_time}
+            value={amount(t.exit, true)}
+          />
           <Stat label="Net P&L" value={amount(t.net, true, true)} cls={colour(t.net)} />
         </div>
         <div>
           <h3>Setup</h3>
           <p>{t.signal}</p>
+          {t.check_at && (
+            <p>
+              Confirmation at {t.check_at} IST · Option {amount(t.confirm_price, true)} above the{' '}
+              {amount(t.return_high, true)} return high · Spot {price(t.confirm_spot)} pts
+            </p>
+          )}
+          {t.partial && (
+            <p>
+              Sold {t.partial.qty} units at {amount(t.partial.exit, true)} at {t.partial.time}, then{' '}
+              {t.final_qty} units at {amount(t.final_exit, true)} at {t.exit_time}. Charges cover one
+              buy and two sales.
+            </p>
+          )}
         </div>
         <div className="facts">
           {t.balance != null ? (
@@ -249,8 +265,19 @@ export function Details({ trade: t, onClose }: { trade: Trade; onClose: () => vo
             </span>
           ) : null}
           <span>
-            Stop price<b>{amount(t.stop, true)}</b>
+            {t.active_stop != null ? 'Initial stop' : 'Stop price'}
+            <b>{amount(t.stop, true)}</b>
           </span>
+          {t.close_stop != null && (
+            <span>
+              Close trigger<b>{amount(t.close_stop, true)}</b>
+            </span>
+          )}
+          {!!t.trail_moves?.length && (
+            <span>
+              Last trailing stop<b>{amount(t.active_stop, true)}</b>
+            </span>
+          )}
           <span>
             Planned risk<b>{amount(t.risk, true)}</b>
           </span>
@@ -258,12 +285,26 @@ export function Details({ trade: t, onClose }: { trade: Trade; onClose: () => vo
             Exit reason<b>{t.reason}</b>
           </span>
           <span>
-            Gross P&L<b className={colour(t.gross)}>{amount(t.gross, true, true)}</b>
+            Gross P&L
+            <b className={colour(t.gross)}>{amount(t.gross, true, true)}</b>
           </span>
           <span>
             Slippage included in fills<b>{amount(t.slippage, true)}</b>
           </span>
         </div>
+        {!!t.trail_moves?.length && (
+          <details>
+            <summary>Trailing stop history · {t.trail_moves.length} changes</summary>
+            <div className="facts">
+              {t.trail_moves.map((move) => (
+                <span key={move.time}>
+                  {move.time} IST · Close {amount(move.close, true)}{' '}
+                  <b>Stop {amount(move.stop, true)}</b>
+                </span>
+              ))}
+            </div>
+          </details>
+        )}
         <details>
           <summary className="between">
             Estimated charges <b>{amount(t.fees, true)}</b>
@@ -346,7 +387,10 @@ export function TradeTable({
               </td>
               <td>{num(t.qty)}</td>
               <td>{price(t.entry)}</td>
-              <td>{price(t.exit)}</td>
+              <td>
+                {price(t.exit)}
+                {t.partial && <small> · avg</small>}
+              </td>
               {!compact && <td>{amount(t.fees, true)}</td>}
               <td className={'bold ' + colour(t.net)}>{amount(t.net, true, true)}</td>
               <td>

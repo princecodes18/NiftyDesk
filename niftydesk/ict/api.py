@@ -8,6 +8,7 @@ from pydantic import Field, StrictBool, model_validator
 
 from ..domain import Strict
 from ..downloads import csv_download
+from .paths import trade_path
 from .study import Filters, StudyError, encode
 
 router = APIRouter(prefix="/api/ict")
@@ -59,6 +60,11 @@ def journal(request: Request, params: Annotated[JournalPage, Query()]):
 @router.get("/trace")
 def trace(request: Request, run_id: str, account: str, day: date):
     return selected(request, run_id, account).trace(day.isoformat())
+
+
+@router.get("/premium-path")
+def premium_path(request: Request, run_id: str, account: str, day: date, entry: str):
+    return trade_path(selected(request, run_id, account), day.isoformat(), entry)
 
 
 @router.get("/trades.csv")

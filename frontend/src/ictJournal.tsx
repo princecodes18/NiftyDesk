@@ -5,8 +5,17 @@ import { Empty, Notice, TradeTable } from './common'
 import { IctTools, setupOf, shortId, shortName, Trace } from './ict'
 import { AccountPicker, DateOptions, Unresolved, useStudyDate } from './ictShared'
 import { Closed, Decisions, Timeline } from './ictTimeline'
+import { CaseNote } from './premium'
+import { PremiumPath } from './premiumPath'
 
-type Page = { run_id: string; account: string; count: number; net: number; fees: number; rows: Trade[] }
+type Page = {
+  run_id: string
+  account: string
+  count: number
+  net: number
+  fees: number
+  rows: Trade[]
+}
 const size = 20
 
 // Key results to the complete request. A late response must never be shown under new filters.
@@ -35,6 +44,8 @@ function TraceView({ t, day, choose }: { t: IctTools; day: string; choose: (v: s
   const { value: trace, error } = useRead<Trace>(
     'ict/trace?' + new URLSearchParams({ run_id: r.id, account, day }),
   )
+  const stops = r.accounts[account]?.stop_review?.rows.filter((x) => x.date === day)
+  const lock = r.accounts[account]?.lock_review?.rows.find((x) => x.date === day)
   const coverage = r.coverage.find((c) => c.date === day)!
   const hiddenModel =
     setupOf(account) === 'ranked' &&
@@ -94,8 +105,23 @@ function TraceView({ t, day, choose }: { t: IctTools; day: string; choose: (v: s
               <Notice warn>The shared daily loss lock was triggered.</Notice>
             )}
             <Unresolved rows={trace.unresolved} />
+            {lock && (
+              <Notice>
+                Daily profit lock · {lock.time} IST · Observed net{' '}
+                {amount(lock.observed_net, true, true)}. Final day {amount(lock.final_net, true, true)}.
+                Without the lock {amount(lock.unlocked_net, true, true)}.
+              </Notice>
+            )}
             {!!trace.decisions.length && <Decisions rows={trace.decisions} />}
             {!!trace.trades.length && <Closed trades={trace.trades} inspect={inspect} />}
+            {!!stops?.length && (
+              <div className="stack slim premium-method">
+                <h3>Stop review · Hypothetical spot exit only</h3>
+                {stops.map((row) => (
+                  <CaseNote key={row.entry_time} row={row} />
+                ))}
+              </div>
+            )}
             {!trace.trades.length && (
               <p>
                 {!r.option_evaluation
@@ -110,6 +136,9 @@ function TraceView({ t, day, choose }: { t: IctTools; day: string; choose: (v: s
           </>
         )}
       </section>
+      {r.premium && trace && trace.trades.length > 0 && (
+        <PremiumPath key={r.id + account + day} run={r.id} account={account} trades={trace.trades} />
+      )}
       {can_replay && trace && <Timeline key={day} events={trace.events} />}
     </>
   )
@@ -119,10 +148,19 @@ export function IctJournal(t: IctTools) {
   const { state, report: r, busy, send, inspect } = t
   const { account } = state.ict!
   const [day, choose] = useStudyDate(t)
-  const [filters, setFilters] = useState({ day: '', kind: '', result: '', phase: '' })
+  const [filters, setFilters] = useState({
+    day: '',
+    kind: '',
+    result: '',
+    phase: '',
+  })
   const [offset, setOffset] = useState(0)
   const { value: runs, error: runError } = useRead<Run[]>('runs')
-  const query = new URLSearchParams({ run_id: r.id, account, setup: setupOf(account) })
+  const query = new URLSearchParams({
+    run_id: r.id,
+    account,
+    setup: setupOf(account),
+  })
   for (const [k, v] of Object.entries(filters)) if (v) query.set(k, v)
   const { value: data, error } = useRead<Page>(
     r.option_evaluation

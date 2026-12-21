@@ -4,15 +4,21 @@ NiftyDesk is a local dashboard for **buying NIFTY 50 calls and puts**. The NIFTY
 
 > **Keep your Dhan account private.** Revoke any access token shared in chat, email or code. Generate a fresh one on [Dhan Web](https://web.dhan.co/) under **Profile → Trading & Data APIs**. Use it only at the private terminal prompt on your own computer. You do not need a token for the demo, file imports or replay.
 
+## Liquidity raid and option premium study
+
+Use [the local installation and research guide](docs/RAID_PREMIUM.md) for the full ZIP, upgrade, rollback and tests. Open **Backtest → Strategy → Liquidity raid · Option premium study**. This optional historical comparison uses the original ICT V1 structure shift and fair value gap return. Compare confirmation on the same option, hard and close stops, trails, partial sales, and daily profit locks with identical unlocked accounts. **Journal** aligns spot and the exact premium around each sale.
+
+The separate form starts with a five-lot ceiling and a ₹5,000 net daily profit trigger. Caps from one through six are allowed within the cash and loss budgets. A trigger blocks further entries until the next session and schedules an exit for any remainder at the next open. Gaps can leave less than the trigger amount. The [evaluation protocol](docs/RAID_PROTOCOL.md) treats 30% as a historical test threshold. No future return is promised. The comparison does not change the default strategy or paper risk settings.
+
 ## ICT V1 historical research
 
-The local **NiftyDesk-ICT.zip** includes four rule-based setups. Open **Backtest → Strategy** to run one setup, compare the independent accounts or inspect index diagnostics. Choose **Backtest → Saved runs → Synthetic demo · Included run** to return to ranked breakout. ICT uses frozen historical sessions only. Streaming and manual trading controls are unavailable for ICT.
+The local **NiftyDesk-Raid-Premium.zip** includes four rule-based setups. Open **Backtest → Strategy** to run one setup, compare the independent accounts or inspect index diagnostics. Choose **Backtest → Saved runs → Synthetic demo · Included run** to return to ranked breakout. ICT uses frozen historical sessions only. Streaming and manual trading controls are unavailable for ICT.
 
 See the [ICT V1 guide](docs/ICT.md) for clean installation, exact-contract verification, synthetic screenshots, replay, test commands and rollback. This integration is local. A standard checkout of the remote main branch may lack these files.
 
 ## Start in three steps
 
-1. Extract **NiftyDesk-ICT.zip** for the integrated version. For the original remote version, [download the latest ZIP](https://github.com/princecodes18/India_F-O-/archive/refs/heads/main.zip) and extract it, or run `git clone https://github.com/princecodes18/India_F-O-.git`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. The first launch uses the internet to install Python 3.12 and locked packages. The interface and demonstration data are already built.
+1. Extract **NiftyDesk-Raid-Premium.zip** for the integrated version. For the original remote version, [download the latest ZIP](https://github.com/princecodes18/India_F-O-/archive/refs/heads/main.zip) and extract it, or run `git clone https://github.com/princecodes18/India_F-O-.git`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. The first launch uses the internet to install Python 3.12 and locked packages. The interface and demonstration data are already built.
 2. Open the project folder containing `start.bat` and `start.sh`. Run the command for your system and keep the terminal open.
 3. Open **[http://127.0.0.1:4137](http://127.0.0.1:4137)** in a browser on that computer. Press **Ctrl+C** in the terminal to stop the server.
 
@@ -26,7 +32,7 @@ If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The app
 
 ## Update an existing VS Code checkout
 
-For the local ICT version, follow the [isolated installation or patch steps](docs/ICT.md) to keep your original checkout intact. The following steps apply to the remote main branch.
+For the local ICT version, follow the [isolated installation or patch steps](docs/RAID_PREMIUM.md) to keep your original checkout intact. The following steps apply to the remote main branch.
 
 1. Stop the app with **Ctrl+C**. Back up your private `data/` folder or the directory selected by `NIFTYDESK_HOME`.
 2. Open your existing repository folder in VS Code. In the integrated terminal, check `git status`. Save any local code edits before updating. On `main` run `git pull --ff-only origin main`.
@@ -134,6 +140,7 @@ cd ..
 uv run --frozen playwright install chromium
 uv run --frozen python -m scripts.smoke_ui
 uv run --frozen python -m scripts.smoke_ict
+uv run --frozen python -m scripts.smoke_premium
 ```
 
 The browser test creates an isolated local server and strips Dhan credentials. `uv run --frozen python -m scripts.build_demo` regenerates the seeded synthetic study. See [third-party notices](frontend/THIRD_PARTY_NOTICES.txt) for distributed web assets.

@@ -3,6 +3,7 @@ import type { Metric, Settings, Source, Tools, Trade, Report, Position, Gap } fr
 export const strategies = {
   ranked: 'Ranked breakout',
   raid: 'Liquidity raid, structure shift and FVG return',
+  raid_premium: 'Liquidity raid · Option premium study',
   raid_ladder: 'Multi-timeframe raid',
   pm_sweep: 'Afternoon low sweep',
   open_reclaim: 'Opening shift, later sweep and reclaim',
@@ -13,6 +14,7 @@ export type Strategy = keyof typeof strategies
 export type StudyType = Exclude<Strategy, 'ranked'>
 export const classification: Partial<Record<Strategy, string>> = {
   raid: 'Primary · Long CE or PE',
+  raid_premium: 'Raid, structure shift and FVG return · Options only',
   raid_ladder: 'Experimental variant · Long CE or PE',
   pm_sweep: 'Experimental · Long CE only',
   open_reclaim: 'Experimental · Long CE only',
@@ -31,9 +33,30 @@ export const shortName = (key: string) =>
     : setupOf(key) === 'open_reclaim'
       ? 'Opening reclaim'
       : setupTitle(key)
+const premiumLabels: Record<string, string> = {
+  'raid.daily': 'Original + day lock',
+  'raid.close': 'Close stop',
+  'raid.confirm': 'Dual confirmation',
+  'raid.confirm_close': 'Dual + close stop',
+  'raid.confirm_lock': 'Dual + day lock',
+  'raid.trail': 'Dual + trail',
+  'raid.trail_lock': 'Dual + trail + day lock',
+  'raid.partial': 'Dual + trail + partial',
+  'raid.partial_lock': 'Dual + trail + partial + day lock',
+  'raid.premium': 'Premium + trail',
+  'raid.premium_lock': 'Premium + trail + day lock',
+  'raid.runner': 'Premium + runner',
+  'raid.runner_lock': 'Premium + runner + day lock',
+}
+export const executionLabel = (key: string) => premiumLabels[key.replace(/\.2x$/, '')] ?? 'Original V1'
 export const variant = (key: string) =>
   [
-    references[setupOf(key)] ? 'Reference' : key.includes('.common') ? 'Common exits' : 'Native exits',
+    premiumLabels[key.replace(/\.2x$/, '')] ??
+      (references[setupOf(key)]
+        ? 'Reference'
+        : key.includes('.common')
+          ? 'Common exits'
+          : 'Native exits'),
     key.endsWith('.2x') ? '2× slippage' : '',
   ]
     .filter(Boolean)
@@ -62,7 +85,52 @@ export type EventRecord = {
   known_at: Record<string, string>
   facts: Record<string, unknown>
 }
+export type PremiumRule = {
+  confirm: boolean
+  premium_only: boolean
+  on_close: boolean
+  runner: boolean
+  trail: boolean
+  partial: boolean
+  lock: boolean
+  step_r: number
+  hard_pct: number
+  close_pct: number | null
+  daily_target: number | null
+  policy_hash: string
+}
+type ProfitLock = {
+  date: string
+  time: string
+  basis: string
+  observed_net: number
+  target: number
+}
+export type StopCase = {
+  date: string
+  contract: string
+  entry_time: string
+  stop_time: string
+  exit: number
+  actual_net: number
+  protection: number
+  target: number
+  spot_low: number | null
+  spot_high: number | null
+  timing: 'same_minute' | 'premium_first' | 'unknown' | 'spot_first'
+  reason: string
+  later_time: string | null
+  later_price: number | null
+  later_net: number | null
+  difference: number | null
+}
 export type Decision = {
+  signal_time?: string
+  return_high?: number
+  confirm_price?: number
+  confirm_spot?: number
+  check_at?: string
+  close_stop?: number
   date: string
   time: string
   minute: number
@@ -121,6 +189,42 @@ export type Period = {
   settled_only: IctMetric | null
 }
 export type IctAccount = {
+  policy_hash?: string
+  scaled?: number
+  trailed?: number
+  lot_counts?: Record<string, number>
+  goal?: { target: number; met: boolean; difference: number } | null
+  sampling?: {
+    net: [number, number]
+    vs_native: [number, number] | null
+    draws: number
+    block_sessions: number
+  } | null
+  stop_review?: {
+    stops: number
+    early: number
+    overlap: number
+    unknown: number
+    spot_first: number
+    missing_later: number
+    improved: number
+    worse: number
+    recovered: number
+    rows: StopCase[]
+  }
+  lock_review?: {
+    peer: string
+    triggered: number
+    shortfall: number
+    skipped: number
+    net_change: number | null
+    drawdown_change: number | null
+    rows: (ProfitLock & {
+      final_net: number | null
+      unlocked_net: number | null
+      difference: number | null
+    })[]
+  }
   config_hash: string
   slippage_ticks: number
   all: Period
@@ -150,6 +254,14 @@ export type SessionCoverage = {
 }
 export type IctReport = {
   kind: 'ict_v1'
+  premium?: {
+    version: string
+    primary: string
+    target: number
+    goal_pct: number
+    policies: Record<string, PremiumRule>
+    policies_hash: string
+  }
   id: string
   strategy: StudyType
   version: string
@@ -231,10 +343,28 @@ export type Playback = Omit<Trace, 'closing'> & {
     pending: string
     daily_lock: boolean
     last_exit: number
+    profit_lock?: ProfitLock | null
+    daily_target?: number | null
+    waiting?: {
+      signal_time: string
+      contract: string
+      return_high: number
+      check_at: string
+    } | null
     position:
       | null
       | (Omit<Position, 'predicted'> & {
-          contract: { kind: string; strike: number; tick: number; lot: number; expiry: string }
+          contract: {
+            kind: string
+            strike: number
+            tick: number
+            lot: number
+            expiry: string
+          }
+          close_stop?: number | null
+          initial_stop?: number
+          partial?: Trade['partial']
+          trail_moves?: Trade['trail_moves']
         })
   }
 }

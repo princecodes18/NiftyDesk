@@ -6,11 +6,13 @@ import { Provenance, StudyHeader } from './ictShared'
 import { Breakdowns, Comparison, Scorecard, Stability } from './ictResults'
 import { IctJournal } from './ictJournal'
 import { IctReplay, lockStatus } from './ictReplay'
+import { LockReview, StopReview, Method } from './premium'
 
 function IctRisk(t: IctTools) {
   const r = t.report
   const { account, replay: p } = t.state.ict!
   const cfg = r.settings
+  const rule = r.option_evaluation ? r.premium?.policies[account] : undefined
   const a = r.accounts[account]
   const locks = a?.curve.filter((row) => row.daily_lock) ?? []
   const reported = a?.curve.some((row) => row.daily_lock != null)
@@ -28,7 +30,10 @@ function IctRisk(t: IctTools) {
           <Stat label="Maximum lots" value={cfg.max_lots} />
         </div>
         <div className="tiles">
-          <Stat label="Premium stop" value={pct(cfg.option_stop_pct)} />
+          <Stat
+            label={rule ? 'Initial hard stop' : 'Premium stop'}
+            value={pct(rule?.hard_pct ?? cfg.option_stop_pct)}
+          />
           <Stat
             label="Slippage per fill"
             value={(a?.slippage_ticks ?? cfg.slippage_ticks) + ' ticks'}
@@ -48,12 +53,38 @@ function IctRisk(t: IctTools) {
               : 'ATM entries only · One position at a time'}
           . Session cutoffs can be earlier on short days.
         </p>
+        {rule && (
+          <>
+            <div className="tiles">
+              <Stat
+                label="Premium close stop"
+                value={rule.close_pct === null ? 'Off' : pct(rule.close_pct)}
+              />
+              <Stat
+                label="Day profit lock"
+                value={rule.lock ? amount(rule.daily_target, true) : 'Off'}
+              />
+              <Stat label="Trades with a trail" value={a.trailed} />
+              <Stat label="Partial sales" value={a.scaled} />
+            </div>
+            <Method policy={rule} />
+            {a.lot_counts && Object.keys(a.lot_counts).length > 0 && (
+              <p>
+                Closed trades by size ·{' '}
+                {Object.entries(a.lot_counts)
+                  .map(([lots, count]) => lots + ' lot' + (lots === '1' ? '' : 's') + ' × ' + count)
+                  .join(' · ')}
+              </p>
+            )}
+          </>
+        )}
         <Notice>
           These settings apply only to the saved study. To test changes, start a new run in Backtest.
           Global settings and the paper account are separate.
         </Notice>
         <Provenance t={t} />
       </section>
+      <LockReview t={t} />
       <section className="card stack">
         <h2>Loss locks and exposure</h2>
         <div className="tiles">
@@ -104,6 +135,8 @@ export function IctView({ page, ...t }: IctTools & { page: Exclude<Page, 'Backte
       ) : (
         <>
           <Scorecard t={t} />
+          <LockReview t={t} />
+          <StopReview t={t} />
           <Breakdowns t={t} />
           {page === 'Overview' && <Comparison t={t} />}
           <Stability t={t} />

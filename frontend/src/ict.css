@@ -124,7 +124,9 @@
   display: grid;
   align-items: center;
   gap: 12px;
-  grid-template-columns: 52px 82px minmax(150px, 1fr) minmax(180px, 1fr) 68px 16px;
+  grid-template-columns:
+    52px 82px minmax(150px, 1fr) minmax(180px, 1fr)
+    68px 16px;
   font-size: 13px;
   font-weight: 480;
   padding: 12px 2px;
@@ -320,4 +322,156 @@
   opacity: 1;
   background: var(--bg);
   color: var(--sub);
+}
+
+/* Optional raid study. All controls here affect a new, isolated comparison. */
+.premium-form {
+  display: grid;
+  grid-template-columns: minmax(125px, 0.65fr) minmax(165px, 0.8fr) minmax(0, 2.2fr);
+  align-items: center;
+  gap: 18px;
+  background: #f4f8fb;
+  border: 1px solid #dfe8f1;
+  border-radius: 12px;
+  padding: 16px;
+}
+.premium-form label,
+.premium-form select,
+.premium-form .field-unit,
+.premium-form input {
+  min-width: 0;
+  width: 100%;
+}
+.premium-form .field-unit input {
+  padding-right: 28px;
+}
+.premium-form p,
+.premium-method p {
+  font-size: 13px;
+}
+.premium-goal,
+.premium-method {
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 14px 16px;
+  color: var(--sub);
+}
+.premium-goal b,
+.premium-method b {
+  color: var(--ink);
+}
+.premium-goal details {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.premium-goal details summary {
+  font-size: 13px;
+  color: var(--green);
+}
+.premium-goal .premium-method {
+  padding: 8px 0;
+}
+.premium-compare {
+  max-height: 630px;
+}
+.premium-compare td:first-child {
+  min-width: 185px;
+}
+.premium-compare .ict-account-link {
+  white-space: normal;
+}
+@media (max-width: 940px) {
+  .premium-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .premium-form > div {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 450px) {
+  .premium-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .premium-goal,
+  .premium-method {
+    padding: 12px;
+  }
+}
+
+.raid-plot {
+  min-width: 0;
+  padding-top: 6px;
+}
+.raid-plot strong {
+  color: #b63c48;
+  font-weight: 500;
+}
+.raid-graphic,
+.raid-time,
+.raid-axis {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+.raid-graphic {
+  margin-top: 6px;
+}
+.raid-axis {
+  flex: 0 0 70px;
+  height: 130px;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+}
+.raid-graphic svg {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  height: 136px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.raid-graphic svg * {
+  vector-effect: non-scaling-stroke;
+}
+.raid-time input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--green);
+  border: 0;
+  cursor: pointer;
+  box-shadow: none;
+}
+.raid-choice {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.raid-readings {
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 12px 14px;
+  font-size: 13px;
+  gap: 6px 14px;
+}
+@media (max-width: 620px) {
+  .raid-readings {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .raid-graphic {
+    gap: 6px;
+  }
+  .raid-axis {
+    flex-basis: 59px;
+    font-size: 11px;
+  }
 }

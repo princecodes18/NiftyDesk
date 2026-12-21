@@ -422,3 +422,129 @@ def test_block_uncertainty_uses_all_dates_and_is_paired():
     assert block_estimates(z, z) == block_estimates(z, z)
     assert block_estimates({**x, "goal": None}, y) is None
     assert block_estimates(z, {**y, "goal": None})["vs_native"] is None
+
+
+def test_profit_trigger_after_a_partial_sale_and_adverse_remaining_fill():
+    _, s, signal, tape = setup(Policy(trail=True, partial=True, lock=True), target=2800)
+    # The prior completed mark falls below the target. Only the actual sale
+    # into the higher open crosses it. The next gap must not release the lock.
+    mark(tape, 20, 100, 114, 97, 112)
+    mark(tape, 21, 152, 155, 150, 153)
+    mark(tape, 22, 90, 99, 86, 96)
+    advance(s, 21, signal)
+    assert s.lock["basis"] == "Partial sale" and s.lock["time"] == clock(21)
+    assert s.lock["observed_net"] == s.today == s.partial["net"] >= 2800
+    assert s.order.qty == 130 and s.pending == "Daily profit target" and s.blocked
+    s.step(22)
+    (closed,) = s.account.trades
+    assert closed["exit_time"] == clock(22) and closed["final_exit"] == 89.95
+    assert closed["net"] == s.today == s.account.net < 2800 and s.blocked
+    assert not s.order and closed["charges"]["brokerage"] == 60
+
+
+def test_profit_threshold_uses_net_liquidation_inclusive_of_friction():
+    def observed(target):
+        _, session, signal, tape = setup(Policy(lock=True), target=target)
+        mark(tape, 20, 100, 130, 90, 114)
+        mark(tape, 21, 111, 120, 100, 115)
+        advance(session, 21, signal)
+        return session
+
+    # The high and the gross profit at the close are both above this target.
+    probe = observed(1)
+    after_costs = probe.lock["observed_net"]
+    assert 0 < after_costs < 195 * (114.0 - 100.05) - 1
+    assert observed(after_costs).lock["basis"] == "Completed minute"
+    assert observed(after_costs + 0.01).lock is None
+
+
+def test_protected_session_remains_unresolved_if_target_has_no_fill():
+    _, s, signal, tape = setup(Policy(lock=True), target=1000)
+    mark(tape, 20, 100, 121, 96, 113)
+    tape[21, V] = 0
+    b = settle(s, [signal])
+    (day,) = b.curve
+    assert day["incomplete"] and day["net"] is None
+    assert day["profit_lock"]["observed_net"] >= 1000
+    assert not b.trades and b.unresolved[0]["pending"] == "Daily profit target"
+
+
+def test_read_only_checker_and_dated_csv_integrity(tmp_path, monkeypatch):
+    from scripts import verify_premium as audit
+
+    with application(tmp_path) as c:
+        save_days(c.app.state.runtime)
+        native = run_study(c, strategy="raid", daily_target=None)
+        diagnostics = run_study(c, verified_contracts=False)
+        selected = run_study(c)
+    with pytest.raises(ValueError, match="full run ID"):
+        audit.read_only(tmp_path, "../bad")
+    for invalid in (native, diagnostics):
+        with pytest.raises(ValueError, match="priced"):
+            audit.read_only(tmp_path, invalid["id"])
+    book = audit.read_only(tmp_path)
+    assert book.id == selected["id"]
+    with pytest.raises(ValueError, match="window"):
+        audit.verify(book, day="2001-12-31", csv_only=True)
+    with pytest.raises(ValueError, match="Choose an account"):
+        audit.verify(book, account="raid.no_such_rule", csv_only=True)
+    result = audit.verify(book, "raid.partial", TODAY, verbose=False)
+    assert result["exported"] == result["sessions"] == result["closed"] == 1
+    assert result["waiting"] == result["holding"] == result["partial"] == 1
+    assert audit.verify(book, PRIMARY, csv_only=True)["exported"] == 1
+    assert audit.verify(book, PRIMARY, TODAY, verbose=False)["profit_lock"] == 1
+
+    original = audit.trades_csv
+
+    def bad_price(*args):
+        response = original(*args)
+        response.body = response.body.replace(b"09:36", b"09:39")
+        return response
+
+    monkeypatch.setattr(audit, "trades_csv", bad_price)
+    with pytest.raises(ValueError, match="differs from the saved ledger"):
+        audit.check_export(book.select("raid.partial"), TODAY)
+    assert audit.read_only(tmp_path).id == selected["id"]
+
+
+def test_aligned_price_history_is_retrospective_and_read_only(tmp_path):
+    with application(tmp_path) as c:
+        rt = c.app.state.runtime
+        save_days(rt)
+        native = run_study(c, strategy="raid", daily_target=None)
+        uri = "/api/ict/premium-path"
+        params = {"run_id": native["id"], "account": "raid", "day": TODAY, "entry": "09:35"}
+        assert c.get(uri, params=params).status_code == 400
+        diag = run_study(c, verified_contracts=False)
+        assert c.get(uri, params={**params, "run_id": diag["id"]}).status_code == 400
+        premium = run_study(c)
+        params["run_id"] = premium["id"]
+        # The active account is the primary, never accept a stale view.
+        assert c.get(uri, params=params).status_code == 400
+        c.post("/api/select", json={"id": premium["id"], "account": "raid"}).raise_for_status()
+        assert c.get(uri, params={**params, "entry": "09:40"}).status_code == 400
+        assert c.get(uri, params={**params, "day": "2024-04-12"}).status_code == 400
+        p = c.get(uri, params=params).raise_for_status().json()
+        assert p["contract"] == PE and p["entry"] == p["exit"] == "09:35"
+        assert p["later"] == premium["accounts"]["raid"]["stop_review"]["rows"][0]["later_time"]
+        assert p["rows"][0]["time"] == "09:34" and p["rows"][0]["stop"] is None
+        assert p["rows"][1]["option"] == [100, 105, 72, 103]
+        assert p["rows"][1]["stop"] == 80
+        assert p["rows"][-1]["open_only"] and p["rows"][-1]["time"] == p["later"]
+        assert all(row["stop"] is None for row in p["rows"][2:])
+        assert c.get("/api/report").json() == {**premium, "selected_account": "raid"}
+        c.post("/api/select", json={"id": premium["id"], "account": "raid.partial"}).raise_for_status()
+        params.update(account="raid.partial", entry="09:36")
+        p = c.get(uri, params=params).raise_for_status().json()
+        assert p["later"] is None and p["rows"][-1]["time"] == p["exit"]
+        assert p["rows"][2]["stop"] == 80 and p["rows"][3]["stop"] == 109.95
+        # Integrity checks apply even to retrospective figures.
+        frozen = rt.ict.current().folder / "sessions" / f"{TODAY}.parquet"
+        frozen.write_bytes(b"invalid")
+        assert c.get(uri, params=params).status_code == 400
+        assert (
+            c.get(
+                "/api/ict/trace", params={k: v for k, v in params.items() if k != "entry"}
+            ).status_code
+            == 200
+        )

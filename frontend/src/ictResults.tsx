@@ -16,6 +16,7 @@ import {
   variant,
 } from './ict'
 import { Provenance, StudyHeader } from './ictShared'
+import { Goal, PremiumComparison, LockReview, StopReview } from './premium'
 
 const sample = (p: Period, cash = false) =>
   p.status !== 'complete' ? pretty(p.status) : p.small_sample && !cash ? 'Small sample' : 'Complete'
@@ -71,6 +72,7 @@ export function Scorecard({ t }: { t: IctTools }) {
               cls={colour(holdout ? holdout.metrics?.net : m?.return_pct)}
             />
           </div>
+          <Goal t={t} />
           {p.settled_only && (
             <Notice warn>
               Closed trades only · {money(p.settled_only.net)} subtotal. This excludes missing outcomes
@@ -90,7 +92,11 @@ export function Scorecard({ t }: { t: IctTools }) {
               <LineChart
                 x={curve.map((c) => c.date)}
                 series={[
-                  { name: shortName(key), color: '#078369', values: curve.map((c) => c.equity!) },
+                  {
+                    name: shortName(key),
+                    color: '#078369',
+                    values: curve.map((c) => c.equity!),
+                  },
                 ]}
                 anchor={r.settings.capital}
               />
@@ -302,6 +308,7 @@ export function Comparison({ t }: { t: IctTools }) {
   const { report: r, state, busy, send } = t
   const accounts = Object.entries(r.accounts)
   if (accounts.length < 2) return null
+  if (r.premium) return <PremiumComparison t={t} />
   return (
     <section className="card stack">
       <div>
@@ -388,7 +395,8 @@ function Coverage({ r }: { r: IctReport }) {
         </label>
         <p>
           Minutes priced up to the session cutoff. Options require positive volume. Coverage across all
-          strikes does not guarantee a tradable held contract.
+          strikes does not guarantee a tradable held contract. Full index coverage runs through the last
+          start-stamped minute before the declared session close.
         </p>
         {r.calendar_gaps_over_15_days.length > 0 && (
           <Notice warn>
@@ -403,6 +411,8 @@ function Coverage({ r }: { r: IctReport }) {
                 <tr>
                   <th>Date</th>
                   <th>Phase</th>
+                  <th>Session close</th>
+                  <th>Full index</th>
                   <th>Cutoff</th>
                   <th>Expected</th>
                   <th>Index</th>
@@ -417,6 +427,8 @@ function Coverage({ r }: { r: IctReport }) {
                   <tr key={c.date}>
                     <td>{dateLabel(c.date)}</td>
                     <td>{c.holdout ? 'Holdout' : c.test ? 'Evaluation' : 'Prior'}</td>
+                    <td>{c.session_close}</td>
+                    <td>{c.index_complete ? 'Yes' : 'No'}</td>
                     <td>{c.cutoff}</td>
                     <td>{c.expected}</td>
                     <td>{c.priced.INDEX}</td>
@@ -444,6 +456,8 @@ export function IctResults(t: IctTools) {
       <StudyHeader t={t} />
       <Scorecard t={t} />
       <Comparison t={t} />
+      <LockReview t={t} />
+      <StopReview t={t} />
       <Breakdowns t={t} />
       <section className="card stack">
         <div>

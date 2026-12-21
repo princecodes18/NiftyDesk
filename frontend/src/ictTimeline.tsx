@@ -28,7 +28,7 @@ function Evidence({ event: e }: { event: EventRecord }) {
     <div className="ict-evidence stack slim">
       <p>
         Decision {instant(e.decision, e.date)} IST
-        {e.earliest_execution && ' · Earliest execution ' + instant(e.earliest_execution, e.date)}
+        {e.earliest_execution && ' · Earliest V1 execution ' + instant(e.earliest_execution, e.date)}
         {e.setup_expiry && ' · Setup expires ' + instant(e.setup_expiry, e.date)}
       </p>
       <div className="ict-evidence-grid">
@@ -100,13 +100,16 @@ export function Timeline({ events, live = false }: { events: EventRecord[]; live
           </p>
         </div>
         <div className="segments">
-          {Object.entries({ all: 'All', signal: 'Signals', reject: 'Rejected', state: 'States' }).map(
-            ([k, label]) => (
-              <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>
-                {label} · {k === 'all' ? events.length : events.filter((e) => e.kind === k).length}
-              </button>
-            ),
-          )}
+          {Object.entries({
+            all: 'All',
+            signal: 'Signals',
+            reject: 'Rejected',
+            state: 'States',
+          }).map(([k, label]) => (
+            <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>
+              {label} · {k === 'all' ? events.length : events.filter((e) => e.kind === k).length}
+            </button>
+          ))}
         </div>
       </div>
       <div className="ict-events">
@@ -143,7 +146,23 @@ export function Decisions({ rows }: { rows: Decision[] }) {
             )}
           </div>
           <div className="row wrap">
-            {d.prior_premium != null && <small>Prior close {amount(d.prior_premium, true)}</small>}
+            {d.check_at && (
+              <small>
+                Signal {d.signal_time} · Checked {d.check_at} · Return high{' '}
+                {amount(d.return_high, true)}
+                {d.confirm_price != null
+                  ? ' · Option close ' +
+                    amount(d.confirm_price, true) +
+                    ' · Spot ' +
+                    price(d.confirm_spot) +
+                    ' pts'
+                  : ''}
+              </small>
+            )}
+            {d.contract && !d.expiry && <small>Contract {d.contract}</small>}
+            {d.prior_premium != null && !d.check_at && (
+              <small>Prior close {amount(d.prior_premium, true)}</small>
+            )}
             {d.reference != null && <small>Open {amount(d.reference, true)}</small>}
             {d.filled && (
               <>
@@ -151,6 +170,7 @@ export function Decisions({ rows }: { rows: Decision[] }) {
                   Bought {d.qty} × {amount(d.entry, true)}
                 </small>
                 <small>Stop {amount(d.stop, true)}</small>
+                {d.close_stop != null && <small>Close trigger {amount(d.close_stop, true)}</small>}
                 <small>Risk {amount(d.risk, true)}</small>
                 <small>Required {amount(d.required, true)}</small>
               </>
@@ -180,7 +200,25 @@ export function Closed({ trades, inspect }: { trades: Trade[]; inspect: Tools['i
           </div>
           <div className="ict-small-grid">
             <Stat label={t.entry_time + ' · ' + t.qty + ' units'} value={amount(t.entry, true)} />
-            <Stat label={t.exit_time + ' · Exit'} value={amount(t.exit, true)} />
+            <Stat
+              label={t.partial ? 'Average sale' : t.exit_time + ' · Exit'}
+              value={amount(t.exit, true)}
+            />
+            {t.partial && (
+              <>
+                <Stat
+                  label={t.partial.time + ' · Sold ' + t.partial.qty}
+                  value={amount(t.partial.exit, true)}
+                />
+                <Stat
+                  label={t.exit_time + ' · Sold ' + t.final_qty}
+                  value={amount(t.final_exit, true)}
+                />
+              </>
+            )}
+            {!!t.trail_moves?.length && (
+              <Stat label="Last trailing stop" value={amount(t.active_stop, true)} />
+            )}
             <Stat label="Gross" value={amount(t.gross, true, true)} />
             <Stat label="Embedded slippage" value={amount(t.slippage, true)} />
             <Stat label="Fees" value={amount(t.fees, true)} />

@@ -22,6 +22,22 @@ export type Settings = {
   brokerage: number
 }
 export type Trade = {
+  check_at?: string
+  confirm_price?: number
+  return_high?: number
+  confirm_spot?: number
+  close_stop?: number | null
+  active_stop?: number
+  partial?: {
+    time: string
+    qty: number
+    exit: number
+    net: number
+    fees: number
+  } | null
+  final_exit?: number
+  final_qty?: number
+  trail_moves?: { time: string; close: number; stop: number }[]
   book: Book
   date: string
   symbol: string
@@ -54,6 +70,7 @@ export type Trade = {
 }
 // Older strict reports contain only the entry date, time and contract name.
 export type Gap = {
+  partial?: Trade['partial']
   date: string
   time: string
   symbol: string
@@ -259,7 +276,10 @@ export async function api<T>(url: string, payload?: unknown): Promise<T> {
       ? { cache: 'no-store' }
       : {
           method: 'POST',
-          headers: { 'X-NiftyDesk': '1', ...(form ? {} : { 'Content-Type': 'application/json' }) },
+          headers: {
+            'X-NiftyDesk': '1',
+            ...(form ? {} : { 'Content-Type': 'application/json' }),
+          },
           body: form ? payload : JSON.stringify(payload),
         },
   )
@@ -270,7 +290,10 @@ export async function api<T>(url: string, payload?: unknown): Promise<T> {
   return res.json()
 }
 const fmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 })
-const fixed = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fixed = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
 export const amount = (n?: number | null, dec = false, sign = false) =>
   n == null
     ? '—'

@@ -20,15 +20,18 @@ export function Limits({
   set,
   compact = false,
   ictOnly = false,
+  separateLots = false,
 }: {
   cfg: Settings
   set: (v: Settings) => void
   compact?: boolean
   ictOnly?: boolean
+  separateLots?: boolean
 }) {
   return (
     <div className={'fields ' + (compact ? 'compact' : '')}>
       {fields
+        .filter(([k]) => !(separateLots && k === 'max_lots'))
         .filter(([k]) => !ictOnly || (k !== 'strike_steps' && k !== 'min_edge'))
         .map(([k, label, suffix, hint]) => (
           <label key={k}>

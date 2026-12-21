@@ -4,6 +4,7 @@ import { amount, dateLabel, Gap, longSource, num } from './types'
 import {
   accountName,
   classification,
+  executionLabel,
   IctReport,
   IctTools,
   setupOf,
@@ -58,23 +59,36 @@ export function AccountPicker({ t, separate = false }: { t: IctTools; separate?:
             disabled={busy || variants.length === 1}
             onChange={(e) => select(e.target.value)}
           >
-            {separate
-              ? variants.map((k) => (
-                  <option key={k} value={k}>
-                    {variant(k)}
-                  </option>
-                ))
-              : groups.map((g) => (
-                  <optgroup key={g} label={setupTitle(g)}>
-                    {keys
-                      .filter((k) => setupOf(k) === g)
+            {r.premium
+              ? [false, true].map((stressed) => (
+                  <optgroup key={String(stressed)} label={stressed ? '2× slippage' : 'Base slippage'}>
+                    {variants
+                      .filter((k) => k.endsWith('.2x') === stressed)
                       .map((k) => (
                         <option key={k} value={k}>
-                          {accountName(k)}
+                          {executionLabel(k)}
+                          {stressed ? ' · 2×' : ''}
                         </option>
                       ))}
                   </optgroup>
-                ))}
+                ))
+              : separate
+                ? variants.map((k) => (
+                    <option key={k} value={k}>
+                      {variant(k)}
+                    </option>
+                  ))
+                : groups.map((g) => (
+                    <optgroup key={g} label={setupTitle(g)}>
+                      {keys
+                        .filter((k) => setupOf(k) === g)
+                        .map((k) => (
+                          <option key={k} value={k}>
+                            {accountName(k)}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
           </select>
         </label>
       )}
@@ -94,7 +108,7 @@ export function StudyHeader({
   const { report: r, state } = t
   const key = state.ict!.account
   const setup = setupOf(key)
-  const family = classification[setup as keyof typeof classification]
+  const family = r.premium ? 'Long CE or PE' : classification[setup as keyof typeof classification]
   const a = r.accounts[key]
   return (
     <section className="card stack slim ict-header" aria-label="Selected study">
@@ -105,11 +119,13 @@ export function StudyHeader({
               <FlaskConical size={14} /> ICT {r.version}
             </span>
             <small>
-              {r.strategy === 'compare'
-                ? 'Comparison'
-                : r.strategy === 'diagnose'
-                  ? 'Index diagnostics'
-                  : 'Single setup'}{' '}
+              {r.premium
+                ? 'Premium study ' + r.premium.version
+                : r.strategy === 'compare'
+                  ? 'Comparison'
+                  : r.strategy === 'diagnose'
+                    ? 'Index diagnostics'
+                    : 'Single setup'}{' '}
               · Run {shortId(r.id)}
             </small>
             <span className={'chip ' + (r.custom_settings ? 'amber' : '')}>
@@ -155,6 +171,13 @@ export function StudyHeader({
         <Notice>
           {reasons[r.status] || 'Index diagnostics only.'} Option performance is withheld. Inspect
           events in Journal or replay the index in Signals.
+          {r.status === 'NO_ELIGIBLE_TEST_SESSION' && r.coverage.some((d) => !d.index_complete) && (
+            <>
+              {' '}
+              Check three complete prior index sessions and the declared end time. If the last candle
+              starts at 15:29 IST, the exclusive session close is 15:30. The trading cutoff is separate.
+            </>
+          )}
         </Notice>
       )}
       {!clock && a && a.all.untrained_sessions > 0 && (
@@ -179,6 +202,14 @@ export function Unresolved({ rows }: { rows: Gap[] }) {
           {u.entry != null && ' at ' + amount(u.entry, true)}
           {u.gap_time && ' · Missing price at ' + u.gap_time + ' IST'}
           {u.reason && ' · ' + u.reason}
+          {u.partial &&
+            ' · Sold ' +
+              u.partial.qty +
+              ' units earlier at ' +
+              amount(u.partial.exit, true) +
+              ' (slice net ' +
+              amount(u.partial.net, true, true) +
+              ')'}
         </div>
       ))}
     </Notice>
@@ -265,6 +296,8 @@ export function Provenance({ t }: { t: IctTools }) {
           Inputs: r.input_hash,
           'Session snapshots': r.snapshot_hash,
           'V1 rules': r.freeze_hash,
+          ...(r.premium ? { 'Execution rules': r.premium.policies_hash } : {}),
+          ...(r.accounts[key]?.policy_hash ? { 'Selected policy': r.accounts[key].policy_hash! } : {}),
           Settings: r.settings_hash,
           Configuration: r.accounts[key]?.config_hash ?? r.setup_hashes[setupOf(key)],
         }).map(([label, value]) => (

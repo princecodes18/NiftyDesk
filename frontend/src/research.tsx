@@ -160,7 +160,10 @@ export function DataSources({ t, close }: { t: SharedTools; close: () => void })
   const [check, setCheck] = useState<'nse' | 'dhan' | null>(null)
   const checking = check !== null
   const [sample, setSample] = useState<CandleTest>()
-  const [feedback, showFeedback] = useState<{ message: string; error: boolean }>()
+  const [feedback, showFeedback] = useState<{
+    message: string
+    error: boolean
+  }>()
   const referenceInput = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File>()
   const [msg, setMsg] = useState('')
@@ -336,7 +339,13 @@ export function DataSources({ t, close }: { t: SharedTools; close: () => void })
                 if (
                   await send(
                     'sync',
-                    { start: from, end: to, depth, resume, repair_only: repair },
+                    {
+                      start: from,
+                      end: to,
+                      depth,
+                      resume,
+                      repair_only: repair,
+                    },
                     setMsg,
                   )
                 )
@@ -582,8 +591,16 @@ function PriceGaps({ report: r, runId }: { report: Report; runId: string }) {
   // The holdout is a slice of the ML model. Show each entry only once per simulation.
   const rows = Object.entries(simulations)
     .flatMap(([name, metric]) => [
-      ...(metric.excluded ?? []).map((gap) => ({ name, gap, status: 'Excluded' })),
-      ...(metric.unresolved ?? []).map((gap) => ({ name, gap, status: 'Suspended' })),
+      ...(metric.excluded ?? []).map((gap) => ({
+        name,
+        gap,
+        status: 'Excluded',
+      })),
+      ...(metric.unresolved ?? []).map((gap) => ({
+        name,
+        gap,
+        status: 'Suspended',
+      })),
     ])
     .sort((a, b) => (a.gap.date + a.gap.time).localeCompare(b.gap.date + b.gap.time))
   const [filter, setFilter] = useState(rows.some((row) => row.name === 'ML model') ? 'ML model' : '')
@@ -702,9 +719,17 @@ export function Backtest(t: DashboardTools) {
   const [runs, setRuns] = useState<Run[]>([])
   const [data, setData] = useState<Coverage[]>([])
   const [rankedConfig, setRanked] = useState(s.settings)
-  const [studyConfig, setStudy] = useState(r.kind === 'ict_v1' ? r.settings : s.ict_defaults)
-  const cfg = ict ? studyConfig : rankedConfig
-  const setCfg = ict ? setStudy : setRanked
+  const [studyConfig, setStudy] = useState(
+    r.kind === 'ict_v1' && !r.premium ? r.settings : s.ict_defaults,
+  )
+  const premium = strategy === 'raid_premium'
+  // Local to this comparison. No changes to the global account or the supplied V1 defaults.
+  const [premiumConfig, setPremium] = useState(
+    r.kind === 'ict_v1' && r.premium ? r.settings : { ...s.ict_defaults, max_lots: 5 },
+  )
+  const [dailyTarget, setDailyTarget] = useState((r.kind === 'ict_v1' && r.premium?.target) || 5000)
+  const cfg = premium ? premiumConfig : ict ? studyConfig : rankedConfig
+  const setCfg = premium ? setPremium : ict ? setStudy : setRanked
   const custom =
     ict && (Object.keys(cfg) as (keyof typeof cfg)[]).some((k) => cfg[k] !== s.ict_defaults[k])
   const selectedCount =
@@ -768,6 +793,7 @@ export function Backtest(t: DashboardTools) {
             start: dates[0],
             end: dates[1],
             settings: cfg,
+            ...(premium ? { daily_target: dailyTarget } : {}),
             ...(ict ? { verified_contracts: mayVerify && verified } : { mode }),
           })
           verify(false)
@@ -777,7 +803,12 @@ export function Backtest(t: DashboardTools) {
           <h2>New backtest</h2>
           {ict && (
             <span className={'chip ' + (custom ? 'amber' : 'indigo')}>
-              {custom ? 'Custom ICT settings' : 'Frozen V1 settings'} · This run only
+              {premium
+                ? 'Premium study settings'
+                : custom
+                  ? 'Custom ICT settings'
+                  : 'Frozen V1 settings'}{' '}
+              · This run only
             </span>
           )}
         </div>
@@ -789,7 +820,7 @@ export function Backtest(t: DashboardTools) {
               value={strategy}
               onChange={(e) => {
                 const next = e.target.value as Strategy
-                if (next !== 'compare' && next !== 'ranked') {
+                if (next !== 'compare' && next !== 'ranked' && next !== 'raid_premium') {
                   const { min_edge, strike_steps } = s.ict_defaults
                   setStudy({ ...studyConfig, min_edge, strike_steps })
                 }
@@ -819,13 +850,65 @@ export function Backtest(t: DashboardTools) {
                     : 'Four index setups · No option fills')}
               </b>
               <p>
-                {strategy === 'compare'
-                  ? 'Compare native and common exits, double slippage, ATM momentum, ranked breakout and cash.'
-                  : 'Uses three completed prior sessions. Index levels and option premiums are tracked separately.'}
+                {premium
+                  ? 'Compare the original ATM entry, one-minute confirmation, trailing stops, partial sales and daily profit locks.'
+                  : strategy === 'compare'
+                    ? 'Compare native and common exits, double slippage, ATM momentum, ranked breakout and cash.'
+                    : 'Uses three completed prior sessions. Index levels and option premiums are tracked separately.'}
               </p>
             </div>
           )}
         </div>
+        {premium && (
+          <div className="premium-form">
+            <label>
+              Maximum lots
+              <select
+                aria-label="Maximum lots"
+                value={cfg.max_lots}
+                onChange={(e) =>
+                  setPremium({
+                    ...premiumConfig,
+                    max_lots: Number(e.target.value),
+                  })
+                }
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 1 ? '1 lot' : 'Up to ' + n + ' lots'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Daily profit target
+              <span className="field-unit">
+                <input
+                  aria-label="Daily profit target"
+                  type="number"
+                  min="0.01"
+                  max="1000000000"
+                  step="0.01"
+                  required
+                  value={Number.isNaN(dailyTarget) ? '' : dailyTarget}
+                  onChange={(e) => setDailyTarget(e.target.valueAsNumber)}
+                />
+                <span>₹</span>
+              </span>
+            </label>
+            <div className="stack slim">
+              <b>Stop for the day after costs</b>
+              <p>
+                At the target, lock new entries and exit remaining lots at the next open. Compare with
+                the same rules unlocked. Gaps can reduce the amount booked.
+              </p>
+              <small>
+                Whole lots must fit {amount(cfg.per_trade)} planned risk per trade and{' '}
+                {amount(cfg.daily_loss)} daily loss.
+              </small>
+            </div>
+          </div>
+        )}
         {!ict && <ModeChoice mode={mode} onChange={setMode} />}
         <div className="row wrap replay-form">
           <label>
@@ -915,13 +998,28 @@ export function Backtest(t: DashboardTools) {
           {strategy === 'compare' && (
             <p>Minimum predicted profit and strike range apply only to the ranked reference.</p>
           )}
-          <Limits cfg={cfg} set={setCfg} compact ictOnly={ict && strategy !== 'compare'} />
+          <Limits
+            cfg={cfg}
+            set={setCfg}
+            compact
+            ictOnly={ict && strategy !== 'compare'}
+            separateLots={premium}
+          />
           <button
             type="button"
             className="text-link"
-            onClick={() => setCfg(ict ? s.ict_defaults : s.settings)}
+            onClick={() => {
+              if (premium) {
+                setPremium({ ...s.ict_defaults, max_lots: 5 })
+                setDailyTarget(5000)
+              } else setCfg(ict ? s.ict_defaults : s.settings)
+            }}
           >
-            {ict ? 'Reset to frozen V1 settings' : 'Use saved risk settings'}
+            {premium
+              ? 'Reset to five-lot study example'
+              : ict
+                ? 'Reset to frozen V1 settings'
+                : 'Use saved risk settings'}
           </button>
         </details>
         {!ict && (
