@@ -1,12 +1,18 @@
 # NiftyDesk · NIFTY 50 options
 
-NiftyDesk is a local dashboard for **buying NIFTY 50 calls and puts**. The NIFTY 50 index provides the 1, 5 and 15-minute signals. A single model ranks eligible options, and a single simulated account handles both directions. The app supports backtesting, historical replay and paper trading on Dhan quotes. **It cannot place broker orders.**
+NiftyDesk is a local dashboard for **buying NIFTY 50 calls and puts**. The NIFTY 50 index provides the 1, 5 and 15-minute signals. The default ranked breakout uses a model to rank eligible options. Each simulated account shares one balance across calls and puts. The app supports backtesting, historical replay and paper trading on Dhan quotes. **It cannot place broker orders.**
 
 > **Keep your Dhan account private.** Revoke any access token shared in chat, email or code. Generate a fresh one on [Dhan Web](https://web.dhan.co/) under **Profile → Trading & Data APIs**. Use it only at the private terminal prompt on your own computer. You do not need a token for the demo, file imports or replay.
 
+## ICT V1 historical research
+
+The local **NiftyDesk-ICT.zip** includes four rule-based setups. Open **Backtest → Strategy** to run one setup, compare the independent accounts or inspect index diagnostics. Choose **Backtest → Saved runs → Synthetic demo · Included run** to return to ranked breakout. ICT uses frozen historical sessions only. Streaming and manual trading controls are unavailable for ICT.
+
+See the [ICT V1 guide](docs/ICT.md) for clean installation, exact-contract verification, synthetic screenshots, replay, test commands and rollback. This integration is local. A standard checkout of the remote main branch may lack these files.
+
 ## Start in three steps
 
-1. [Download the latest ZIP](https://github.com/princecodes18/India_F-O-/archive/refs/heads/main.zip) and extract it, or run `git clone https://github.com/princecodes18/India_F-O-.git`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. The first launch uses the internet to install Python 3.12 and locked packages. The interface and demonstration data are already built.
+1. Extract **NiftyDesk-ICT.zip** for the integrated version. For the original remote version, [download the latest ZIP](https://github.com/princecodes18/India_F-O-/archive/refs/heads/main.zip) and extract it, or run `git clone https://github.com/princecodes18/India_F-O-.git`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. The first launch uses the internet to install Python 3.12 and locked packages. The interface and demonstration data are already built.
 2. Open the project folder containing `start.bat` and `start.sh`. Run the command for your system and keep the terminal open.
 3. Open **[http://127.0.0.1:4137](http://127.0.0.1:4137)** in a browser on that computer. Press **Ctrl+C** in the terminal to stop the server.
 
@@ -20,13 +26,15 @@ If 4137 is occupied, add `--port 4140` and open `http://127.0.0.1:4140`. The app
 
 ## Update an existing VS Code checkout
 
+For the local ICT version, follow the [isolated installation or patch steps](docs/ICT.md) to keep your original checkout intact. The following steps apply to the remote main branch.
+
 1. Stop the app with **Ctrl+C**. Back up your private `data/` folder or the directory selected by `NIFTYDESK_HOME`.
 2. Open your existing repository folder in VS Code. In the integrated terminal, check `git status`. Save any local code edits before updating. On `main` run `git pull --ff-only origin main`.
 3. Restart with the same command and data directory, then reload the browser. The checked-in web client includes the new dashboard. No Node build or reimport is needed.
 
 The app keeps your options balance, limits, saved runs, candles and journal entries. It ignores futures in old mixed files, including positions, trades, models and risk settings. A mixed CSV can be reused as-is. A futures-only file cannot create a market session. Older results open as options-only views. Start a new backtest to include changed data or use the latest diagnostics. See [upgrading local data](docs/DATA.md#contract-files-and-upgrades).
 
-## Try the bot without a broker
+## Try the default ranked breakout without a broker
 
 ![NiftyDesk dashboard showing the options account and a calls versus puts breakdown for the synthetic demo](docs/overview.png)
 
@@ -46,6 +54,8 @@ The app keeps your options balance, limits, saved runs, candles and journal entr
 
 ### If a trade stops at a missing candle
 
+Strict and Exploratory are ranked breakout modes. ICT always blocks entries following an unresolved exposure. Repair the data and run a new study to evaluate a corrected history.
+
 Open **Backtest → Saved runs** and select the original study. Check the dates, source and risk settings. Select **Exploratory** and click **Run backtest** to continue through the rest of your history. You can reuse the saved candles. The original report remains available.
 
 | Backtest mode | What happens when a held option has a missing or zero-volume minute |
@@ -61,7 +71,7 @@ The mode only changes how a position with missing prices is handled after entry.
 
 Open **Market data → Local data → Retry missing options**. Pick a saved date in **Through**. Use **Check NSE files** to verify the contracts and **Test Dhan candles** to check each feed. If the NSE download fails, **Import reference pack** accepts a current NiftyDesk pack or an original NSE F&O bhavcopy ZIP for a supported date. Choose **Sync missing options**, check coverage, then run a new backtest. The [recovery guide](docs/DATA.md#recover-index-only-sessions) explains expiry-day corrections, skipped requests, empty responses and CSV fallback.
 
-## Starting assumptions
+## Ranked breakout starting assumptions
 
 | Setting | Default |
 |---|---|
@@ -123,6 +133,7 @@ npm run build
 cd ..
 uv run --frozen playwright install chromium
 uv run --frozen python -m scripts.smoke_ui
+uv run --frozen python -m scripts.smoke_ict
 ```
 
 The browser test creates an isolated local server and strips Dhan credentials. `uv run --frozen python -m scripts.build_demo` regenerates the seeded synthetic study. See [third-party notices](frontend/THIRD_PARTY_NOTICES.txt) for distributed web assets.

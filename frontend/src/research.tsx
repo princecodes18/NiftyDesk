@@ -19,10 +19,20 @@ import {
   Run,
   Source,
   today,
-  Tools,
+  State,
 } from './types'
 import { MetricsTable, Empty, Issues, Modal, ModeBadge, Notice, Stat, Title } from './common'
 import { Limits } from './risk'
+import {
+  classification,
+  DashboardTools,
+  SharedTools,
+  shortId,
+  accountName,
+  strategies,
+  Strategy,
+} from './ict'
+import { IctResults } from './ictResults'
 
 const demoDates = ['2024-12-01', '2026-11-30']
 type CandleTest = {
@@ -137,7 +147,7 @@ function CoverageList({ data }: { data: Coverage[] }) {
   )
 }
 
-export function DataSources({ t, close }: { t: Tools; close: () => void }) {
+export function DataSources({ t, close }: { t: SharedTools; close: () => void }) {
   const { state: s, send, busy } = t
   const [view, setView] = useState('Local data')
   const [rows, load] = useState<Coverage[] | null>(null)
@@ -206,18 +216,20 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
     <Modal title="Market data" onClose={close} wide>
       <div className="stack">
         <div className="segments big">
-          {['Local data', 'Dhan API', 'CSV import'].map((v) => (
-            <button
-              key={v}
-              aria-pressed={view === v}
-              onClick={() => {
-                setView(v)
-                setMsg('')
-              }}
-            >
-              {v}
-            </button>
-          ))}
+          {(s.ict ? ['Local data', 'CSV import'] : ['Local data', 'Dhan API', 'CSV import']).map(
+            (v) => (
+              <button
+                key={v}
+                aria-pressed={view === v}
+                onClick={() => {
+                  setView(v)
+                  setMsg('')
+                }}
+              >
+                {v}
+              </button>
+            ),
+          )}
         </div>
         {view === 'Local data' && (
           <>
@@ -237,7 +249,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 Backtest
               </button>
             </div>
-            {missing.length > 0 && (
+            {!s.ict && missing.length > 0 && (
               <Notice warn>
                 <div className="stack slim">
                   <span>
@@ -271,6 +283,11 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
                 </div>
               </Notice>
             )}
+            {s.ict && (
+              <Notice>
+                ICT V1 uses saved sessions only. Open a ranked breakout run to use the Dhan data tools.
+              </Notice>
+            )}
             {rows === null ? <p>Loading coverage…</p> : <CoverageList data={rows} />}
             <Notice>
               Demo sessions are generated locally and kept separate. Market backtests only use saved
@@ -278,7 +295,7 @@ export function DataSources({ t, close }: { t: Tools; close: () => void }) {
             </Notice>
           </>
         )}
-        {view === 'Dhan API' && (
+        {!s.ict && view === 'Dhan API' && (
           <>
             <div className="between wrap">
               <h3>DhanHQ · NIFTY 50 and options</h3>
@@ -673,34 +690,65 @@ function Benchmark({ label, m }: { label: string; m: Metric | null }) {
   )
 }
 
-export function Backtest(t: Tools) {
+export function Backtest(t: DashboardTools) {
   const { state: s, report: r, send, busy } = t
   const [source, setSource] = useState<Source>(r.source)
-  const [mode, setMode] = useState<BacktestMode>(r.mode)
+  const [mode, setMode] = useState<BacktestMode>(r.kind === 'ict_v1' ? 'strict' : r.mode)
+  const [strategy, setStrategy] = useState<Strategy>(r.strategy ?? 'ranked')
+  const [verified, verify] = useState(false)
+  const ict = strategy !== 'ranked'
+  const mayVerify = ict && strategy !== 'diagnose' && source === 'market'
   const [dates, setDates] = useState([r.start, r.end])
   const [runs, setRuns] = useState<Run[]>([])
   const [data, setData] = useState<Coverage[]>([])
-  const [cfg, setCfg] = useState(s.settings)
+  const [rankedConfig, setRanked] = useState(s.settings)
+  const [studyConfig, setStudy] = useState(r.kind === 'ict_v1' ? r.settings : s.ict_defaults)
+  const cfg = ict ? studyConfig : rankedConfig
+  const setCfg = ict ? setStudy : setRanked
+  const custom =
+    ict && (Object.keys(cfg) as (keyof typeof cfg)[]).some((k) => cfg[k] !== s.ict_defaults[k])
+  const selectedCount =
+    source === 'market' ? data.filter((d) => d.date >= dates[0] && d.date <= dates[1]).length : null
   const [show, setShow] = useState(false)
-  const a = r.accounts.Options
-  const gap = a.metrics.unresolved?.[0]
-  const holdoutBlocked = r.full && gap && gap.date < r.replay_start
-  const holdout = a.holdout && gap ? { ...a.holdout, unresolved: [gap] } : a.holdout
   useEffect(() => {
+    let active = true
+    const fail = (e: Error) => {
+      if (active) t.toast(e.message, true)
+    }
     api<Run[]>('runs')
-      .then(setRuns)
-      .catch((e) => t.toast(e.message, true))
+      .then((rows) => {
+        if (active) setRuns(rows)
+      })
+      .catch(fail)
     api<Coverage[]>('market')
-      .then(setData)
-      .catch((e) => t.toast(e.message, true))
-  }, [s.run_id, s.job?.status])
+      .then((rows) => {
+        if (active) setData(rows)
+      })
+      .catch(fail)
+    // A new import or sync may have replaced the exact snapshots the user reviewed.
+    verify(false)
+    return () => {
+      active = false
+    }
+  }, [s.run_id, s.job?.id, s.job?.status])
+  useEffect(() => {
+    if (source === 'market' && data.length)
+      setDates((current) => (current.some(Boolean) ? current : [data[0].date, data.at(-1)!.date]))
+  }, [data, source])
   const limits =
     source === 'demo'
       ? demoDates
       : [data[0]?.date || '2024-04-01', data.at(-1)?.date || prevDay(today())]
   return (
     <>
-      <Title title="Backtesting" sub="Train on earlier sessions and evaluate on later ones.">
+      <Title
+        title="Backtesting"
+        sub={
+          ict
+            ? 'ICT V1 · Historical simulation using completed candles.'
+            : 'Train on earlier sessions and evaluate on later ones.'
+        }
+      >
         <button className="btn secondary" onClick={t.data}>
           <Database />
           Market data
@@ -714,19 +762,81 @@ export function Backtest(t: Tools) {
         className="card stack"
         onSubmit={(e) => {
           e.preventDefault()
-          send('research', { source, mode, start: dates[0], end: dates[1], settings: cfg })
+          send('research', {
+            source,
+            strategy,
+            start: dates[0],
+            end: dates[1],
+            settings: cfg,
+            ...(ict ? { verified_contracts: mayVerify && verified } : { mode }),
+          })
+          verify(false)
         }}
       >
-        <h2>New backtest</h2>
-        <ModeChoice mode={mode} onChange={setMode} />
+        <div className="between wrap">
+          <h2>New backtest</h2>
+          {ict && (
+            <span className={'chip ' + (custom ? 'amber' : 'indigo')}>
+              {custom ? 'Custom ICT settings' : 'Frozen V1 settings'} · This run only
+            </span>
+          )}
+        </div>
+        <div className="ict-strategy">
+          <label>
+            Strategy
+            <select
+              aria-label="Strategy"
+              value={strategy}
+              onChange={(e) => {
+                const next = e.target.value as Strategy
+                if (next !== 'compare' && next !== 'ranked') {
+                  const { min_edge, strike_steps } = s.ict_defaults
+                  setStudy({ ...studyConfig, min_edge, strike_steps })
+                }
+                setStrategy(next)
+                verify(false)
+              }}
+            >
+              <option value="ranked">{strategies.ranked} · Default</option>
+              <optgroup label="ICT V1 · Historical only">
+                {(Object.keys(strategies) as Strategy[])
+                  .filter((key) => key !== 'ranked')
+                  .map((key) => (
+                    <option value={key} key={key}>
+                      {strategies[key]}
+                      {classification[key]?.startsWith('Experimental') ? ' · Experimental' : ''}
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+          </label>
+          {ict && (
+            <div>
+              <b>
+                {classification[strategy] ??
+                  (strategy === 'compare'
+                    ? '21 independent accounts'
+                    : 'Four index setups · No option fills')}
+              </b>
+              <p>
+                {strategy === 'compare'
+                  ? 'Compare native and common exits, double slippage, ATM momentum, ranked breakout and cash.'
+                  : 'Uses three completed prior sessions. Index levels and option premiums are tracked separately.'}
+              </p>
+            </div>
+          )}
+        </div>
+        {!ict && <ModeChoice mode={mode} onChange={setMode} />}
         <div className="row wrap replay-form">
           <label>
             Data source
             <select
+              aria-label="Data source"
               value={source}
               onChange={(e) => {
                 const src = e.target.value as Source
                 setSource(src)
+                verify(false)
                 setDates(src === 'demo' ? demoDates : [data[0]?.date || '', data.at(-1)?.date || ''])
               }}
             >
@@ -743,36 +853,146 @@ export function Backtest(t: Tools) {
                 value={dates[i]}
                 min={limits[0]}
                 max={limits[1]}
-                onChange={(e) => setDates(dates.map((d, j) => (i === j ? e.target.value : d)))}
+                onChange={(e) => {
+                  verify(false)
+                  setDates(dates.map((d, j) => (i === j ? e.target.value : d)))
+                }}
               />
             </label>
           ))}
           <button
             className="btn primary"
-            disabled={busy || s.job?.status === 'running' || (source === 'market' && !data.length)}
+            disabled={busy || s.job?.status === 'running' || selectedCount === 0 || dates[0] > dates[1]}
           >
             <Play fill="currentColor" />
             Run backtest
           </button>
         </div>
-        {source === 'market' && !data.length && (
+        {dates[0] > dates[1] && <Notice warn>The end date must be on or after the start date.</Notice>}
+        {selectedCount === 0 && (
           <Notice warn>
-            Import or sync your first session in Market data. Real contracts and index candles are
-            required.
+            No saved candles in this range. Choose another range or import sessions in Market data.
           </Notice>
+        )}
+        {ict && (
+          <>
+            {source === 'market' && (
+              <div className="stack slim ict-verify">
+                {mayVerify && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      aria-label="Verify exact contracts for this run"
+                      checked={verified}
+                      onChange={(e) => verify(e.target.checked)}
+                    />
+                    I verified the exact historical expiry, strike, CE/PE, lot size, tick, volume and
+                    premium candles for each contract in this run. No rolling ATM series or substituted
+                    strikes.
+                  </label>
+                )}
+                <p>
+                  {selectedCount} saved sessions ·{' '}
+                  {mayVerify && verified
+                    ? 'Option evaluation requested, subject to data checks.'
+                    : 'Index diagnostics only. Option performance will be withheld.'}
+                </p>
+              </div>
+            )}
+            {source === 'demo' && (
+              <p>
+                Synthetic prices test the software only. They provide no evidence of market performance.
+              </p>
+            )}
+            <p>
+              Option studies need at least six dates, an eligible session and priced options. Unpriced
+              holdings block later entries. Short histories have no separate holdout.
+            </p>
+          </>
         )}
         <details>
           <summary>Strategy and risk parameters</summary>
-          <Limits cfg={cfg} set={setCfg} compact />
-          <button type="button" className="text-link" onClick={() => setCfg(s.settings)}>
-            Use saved risk settings
+          {strategy === 'compare' && (
+            <p>Minimum predicted profit and strike range apply only to the ranked reference.</p>
+          )}
+          <Limits cfg={cfg} set={setCfg} compact ictOnly={ict && strategy !== 'compare'} />
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => setCfg(ict ? s.ict_defaults : s.settings)}
+          >
+            {ict ? 'Reset to frozen V1 settings' : 'Use saved risk settings'}
           </button>
         </details>
-        <p>
-          Use at least 24 months for 12 months of training, monthly walk-forward tests and a three-month
-          frozen holdout. Shorter runs have no separate holdout in either mode.
-        </p>
+        {!ict && (
+          <p>
+            Use at least 24 months for 12 months of training, monthly walk-forward tests and a
+            three-month frozen holdout. Shorter runs have no separate holdout in either mode.
+          </p>
+        )}
       </form>
+      {strategy !== r.strategy && (
+        <Notice>
+          The results below belong to {strategies[r.strategy]}. Run the new selection to replace this
+          view.
+        </Notice>
+      )}
+      {r.kind === 'ict_v1' ? (
+        <IctResults {...t} report={r} />
+      ) : (
+        <RankedResults r={r} s={s} mode={mode} />
+      )}
+      {show && (
+        <Modal title="Saved backtests" onClose={() => setShow(false)}>
+          <div className="stack slim">
+            {runs.map((run, i) => (
+              <button
+                className="run-choice between"
+                key={run.id}
+                disabled={busy}
+                onClick={async () => {
+                  if (await send('select', { id: run.id })) setShow(false)
+                }}
+              >
+                <div>
+                  <b>
+                    {longSource(run.source)} ·{' '}
+                    {run.id === 'demo'
+                      ? 'Included run'
+                      : run.selected_account
+                        ? strategies[run.strategy]
+                        : 'Run ' + (runs.length - 1 - i)}
+                  </b>
+                  <p>
+                    {dateLabel(run.start)} – {dateLabel(run.end)} ·{' '}
+                    {run.selected_account ? 'ICT V1 · ' + shortId(run.id) : modeLabel(run.mode)}
+                    {run.suspended && ' · incomplete'}
+                    {!!run.excluded && ' · ' + num(run.excluded) + ' excluded'}
+                  </p>
+                  {run.selected_account && (
+                    <p>
+                      {run.option_evaluation ? accountName(run.selected_account) : 'Index diagnostics'}
+                      {run.custom_settings && ' · Custom'}
+                    </p>
+                  )}
+                </div>
+                <span className="chip">{s.run_id === run.id ? 'Selected' : 'Open'}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function RankedResults({ r, s, mode }: { r: Report; s: State; mode: BacktestMode }) {
+  const a = r.accounts.Options
+  const gap = a.metrics.unresolved?.[0]
+  const holdoutBlocked = r.full && gap && gap.date < r.replay_start
+  const holdout = a.holdout && gap ? { ...a.holdout, unresolved: [gap] } : a.holdout
+  return (
+    <>
       <Issues report={r} />
       <section className="card stack">
         <div className="between wrap">
@@ -912,35 +1132,6 @@ export function Backtest(t: Tools) {
           outcomes are for testing the software only.
         </Notice>
       </section>
-      {show && (
-        <Modal title="Saved backtests" onClose={() => setShow(false)}>
-          <div className="stack slim">
-            {runs.map((run, i) => (
-              <button
-                className="run-choice between"
-                key={run.id}
-                disabled={busy}
-                onClick={async () => {
-                  if (await send('select', { id: run.id })) setShow(false)
-                }}
-              >
-                <div>
-                  <b>
-                    {longSource(run.source)} ·{' '}
-                    {run.id === 'demo' ? 'Included run' : 'Run ' + (runs.length - 1 - i)}
-                  </b>
-                  <p>
-                    {dateLabel(run.start)} – {dateLabel(run.end)} · {modeLabel(run.mode)}
-                    {run.suspended && ' · incomplete'}
-                    {!!run.excluded && ' · ' + num(run.excluded) + ' excluded'}
-                  </p>
-                </div>
-                <span className="chip">{s.run_id === run.id ? 'Selected' : 'Open'}</span>
-              </button>
-            ))}
-          </div>
-        </Modal>
-      )}
     </>
   )
 }

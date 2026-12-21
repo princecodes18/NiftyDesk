@@ -39,6 +39,7 @@ def coverage(row):
 
 def report(data):
     """Project a just-decoded report. Keep its original options results and calendar."""
+    data.setdefault("strategy", "ranked")
     # Backtests saved before gap modes always suspended the affected simulation.
     data.setdefault("mode", "strict")
     data["settings"] = settings(data["settings"])

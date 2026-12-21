@@ -17,7 +17,10 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter/index.css'
 import './style.css'
-import { api, finished, longSource, Page, Report, State, Tools, Trade } from './types'
+import './ict.css'
+import { IctView } from './ictViews'
+import type { IctReport, SharedTools } from './ict'
+import { api, finished, longSource, Page, Report, State, Trade } from './types'
 import { Overview } from './overview'
 import { Journal, Options } from './analysis'
 import { Backtest, DataSources } from './research'
@@ -33,7 +36,7 @@ const menu = {
   Journal: BookOpen,
   Risk: ShieldCheck,
 }
-const views = { Overview, Signals, Options, Backtest, Journal, Risk }
+const views = { Overview, Signals, Options, Journal, Risk }
 const pages = Object.keys(menu) as Page[]
 function route() {
   return pages.find((p) => p.toLowerCase() === location.hash.slice(1).toLowerCase()) || 'Overview'
@@ -56,7 +59,7 @@ function Brand() {
 function App() {
   const [page, setPage] = useState<Page>(route)
   const [state, setState] = useState<State>()
-  const [report, setReport] = useState<Report>()
+  const [report, setReport] = useState<Report | IctReport>()
   const [modal, setModal] = useState('')
   const [busy, setBusy] = useState(false)
   const [trade, inspect] = useState<Trade>()
@@ -65,7 +68,8 @@ function App() {
   const [dismissed, dismiss] = useState('')
   const cached = useRef(''),
     timer = useRef(0),
-    loading = useRef(false)
+    loading = useRef(false),
+    generation = useRef(0)
   const toast = useCallback((text: string, error = false) => {
     messageSet({ text, error })
     clearTimeout(timer.current)
@@ -74,19 +78,22 @@ function App() {
   const refresh = useCallback(async () => {
     if (loading.current) return
     loading.current = true
+    const ticket = generation.current
     try {
       const s = await api<State>('state')
+      if (ticket !== generation.current) return
       if (cached.current !== s.run_id) {
-        const r = await api<Report>('report')
+        const r = await api<Report | IctReport>('report?run_id=' + encodeURIComponent(s.run_id))
+        if (ticket !== generation.current) return
         cached.current = s.run_id
         setReport(r)
       }
       setState(s)
       setError('')
     } catch (e) {
-      setError((e as Error).message)
+      if (ticket === generation.current) setError((e as Error).message)
     } finally {
-      loading.current = false
+      if (ticket === generation.current) loading.current = false
     }
   }, [])
   useEffect(() => {
@@ -100,11 +107,15 @@ function App() {
     window.addEventListener('hashchange', jump)
     return () => window.removeEventListener('hashchange', jump)
   }, [refresh])
+  const viewKey = (state?.run_id || '') + '/' + (state?.ict?.account || '')
+  useEffect(() => inspect(undefined), [viewKey])
   const interval =
-    state?.job?.status === 'running' ||
-    (state?.paper && !finished(state.paper) && state.paper.status !== 'paused')
-      ? 550
-      : 3800
+    state?.ict?.replay?.status === 'playing'
+      ? 250
+      : state?.job?.status === 'running' ||
+          (state?.paper && !finished(state.paper) && state.paper.status !== 'paused')
+        ? 550
+        : 3800
   useEffect(() => {
     const id = setInterval(refresh, interval)
     return () => clearInterval(id)
@@ -120,8 +131,13 @@ function App() {
     setBusy(true)
     try {
       const data = await api<State>(path, payload)
-      if (data.run_id && data.run_id === cached.current) setState(data)
-      else await refresh()
+      // Ignore any earlier poll that may still deliver the previous account or clock.
+      generation.current++
+      loading.current = false
+      if (data.run_id && data.run_id === cached.current) {
+        setState(data)
+        setError('')
+      } else await refresh()
       return true
     } catch (e) {
       if (onError) onError((e as Error).message)
@@ -147,9 +163,8 @@ function App() {
         )}
       </div>
     )
-  const t: Tools = {
+  const t: SharedTools = {
     state,
-    report,
     go,
     inspect,
     data: () => setModal('data'),
@@ -158,9 +173,15 @@ function App() {
     control: (action, speed = 5) => send('control', { action, speed }),
     busy,
   }
-  const PageView = views[page]
+  function renderPage(selected: Page, r: Report | IctReport) {
+    const key = selected + viewKey
+    if (selected === 'Backtest') return <Backtest key={key} {...t} report={r} />
+    if (r.kind === 'ict_v1') return <IctView key={key} page={selected} {...t} report={r} />
+    const PageView = views[selected]
+    return <PageView key={key} {...t} report={r} />
+  }
   const j = state.job
-  const active = !finished(state.paper)
+  const active = state.ict ? state.ict.replay?.status === 'playing' : !finished(state.paper)
   return (
     <>
       <header className="mast">
@@ -196,6 +217,7 @@ function App() {
       </header>
       <main className="shell main">
         {error && <Notice warn>Connection interrupted. Displayed values may be stale. {error}</Notice>}
+        {state.ict_notice && <Notice warn>{state.ict_notice}</Notice>}
         {j && j.id !== dismissed && (
           <div className={'job ' + j.status} role="status">
             <div className="row">
@@ -208,11 +230,13 @@ function App() {
               )}
               <div>
                 <b>
-                  {j.kind === 'backtest'
-                    ? 'Backtest'
-                    : j.kind === 'import'
-                      ? 'CSV import'
-                      : 'Data sync'}
+                  {j.kind === 'ict'
+                    ? 'ICT V1'
+                    : j.kind === 'backtest'
+                      ? 'Backtest'
+                      : j.kind === 'import'
+                        ? 'CSV import'
+                        : 'Data sync'}
                 </b>{' '}
                 · {j.message}
               </div>
@@ -230,7 +254,7 @@ function App() {
             {j.status === 'running' && <i style={{ width: j.progress + '%' }} />}
           </div>
         )}
-        <PageView key={page + state.run_id} {...t} />
+        {renderPage(page, report)}
         <footer className="between wrap">
           <span>NiftyDesk &nbsp; / &nbsp; NSE · NIFTY 50 options &nbsp; / &nbsp; IST</span>
           <span>
@@ -268,16 +292,16 @@ function App() {
             <div>
               <h3>Work with market data</h3>
               <p>
-                Use Market data to import one-minute CSV files or sync Dhan. Select Local market data in
-                Backtest and run the study before connecting to the paper feed.
+                Use Market data to import one-minute CSV files. Choose Local market data in Backtest.
+                Dhan paper streaming requires a trained ranked breakout. ICT V1 is historical only.
               </p>
             </div>
             <div>
               <h3>Read the results</h3>
               <p>
-                Calls and puts share one balance and risk budget. The three standalone strike tests are
-                independent simulations. Paper trading has its own balance and journal. All dates and
-                times use India Standard Time.
+                Calls and puts share one balance and risk budget within each account. ICT V1 uses
+                independent accounts for each setup, exit policy and slippage assumption. Paper trading
+                has its own balance and journal. All dates and times use India Standard Time.
               </p>
             </div>
             <button className="btn primary" onClick={t.data}>

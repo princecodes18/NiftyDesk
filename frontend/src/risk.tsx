@@ -19,39 +19,43 @@ export function Limits({
   cfg,
   set,
   compact = false,
+  ictOnly = false,
 }: {
   cfg: Settings
   set: (v: Settings) => void
   compact?: boolean
+  ictOnly?: boolean
 }) {
   return (
     <div className={'fields ' + (compact ? 'compact' : '')}>
-      {fields.map(([k, label, suffix, hint]) => (
-        <label key={k}>
-          {label}
-          <span className="field-unit">
-            <input
-              type="number"
-              inputMode="decimal"
-              aria-label={label}
-              min={
-                k === 'min_edge' || k === 'brokerage' || k === 'slippage_ticks'
-                  ? 0
-                  : ['max_lots', 'strike_steps'].includes(k)
-                    ? 1
-                    : 0.01
-              }
-              step={['max_lots', 'strike_steps', 'slippage_ticks'].includes(k) ? 1 : 'any'}
-              max={k === 'max_lots' ? 10 : k === 'strike_steps' ? 3 : undefined}
-              value={Number.isNaN(cfg[k]) ? '' : cfg[k]}
-              onChange={(e) => set({ ...cfg, [k]: e.target.valueAsNumber })}
-              required
-            />
-            <span>{suffix}</span>
-          </span>
-          {!compact && <small>{hint}</small>}
-        </label>
-      ))}
+      {fields
+        .filter(([k]) => !ictOnly || (k !== 'strike_steps' && k !== 'min_edge'))
+        .map(([k, label, suffix, hint]) => (
+          <label key={k}>
+            {label}
+            <span className="field-unit">
+              <input
+                type="number"
+                inputMode="decimal"
+                aria-label={label}
+                min={
+                  k === 'min_edge' || k === 'brokerage' || k === 'slippage_ticks'
+                    ? 0
+                    : ['max_lots', 'strike_steps'].includes(k)
+                      ? 1
+                      : 0.01
+                }
+                step={['max_lots', 'strike_steps', 'slippage_ticks'].includes(k) ? 1 : 'any'}
+                max={k === 'max_lots' ? 10 : k === 'strike_steps' ? 3 : undefined}
+                value={Number.isNaN(cfg[k]) ? '' : cfg[k]}
+                onChange={(e) => set({ ...cfg, [k]: e.target.valueAsNumber })}
+                required
+              />
+              <span>{suffix}</span>
+            </span>
+            {!compact && <small>{hint}</small>}
+          </label>
+        ))}
       <label>
         Exit cutoff · IST
         <input

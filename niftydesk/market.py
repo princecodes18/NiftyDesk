@@ -124,6 +124,28 @@ class Market:
             )
             return [row for row in stats if any(row["bars"].values())]
 
+    def active_snapshots(self, start: str, end: str) -> dict[str, Path]:
+        """Resolve only current, usable sessions in one read of the committed market index."""
+        files = {}
+        with closing(self.connection()) as db:
+            for day, name, stats in db.execute(
+                "SELECT day, snapshot, stats FROM sessions WHERE day BETWEEN ? AND ? ORDER BY day",
+                (start, end),
+            ):
+                if not any(legacy.coverage(json.loads(stats))["bars"].values()):
+                    continue
+                path = self.folder / name
+                if (
+                    Path(name).name != name
+                    or path.suffix != ".parquet"
+                    or path.is_symlink()
+                    or not path.is_file()
+                    or path.resolve().parent != self.folder.resolve()
+                ):
+                    raise ValueError("An active market snapshot is missing or invalid.")
+                files[day] = path
+        return files
+
     def get(self, iso: str):
         with closing(self.connection()) as db:
             item = db.execute("SELECT snapshot FROM sessions WHERE day=?", (iso,)).fetchone()

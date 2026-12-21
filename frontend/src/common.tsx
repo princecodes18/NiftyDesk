@@ -239,9 +239,15 @@ export function Details({ trade: t, onClose }: { trade: Trade; onClose: () => vo
           <p>{t.signal}</p>
         </div>
         <div className="facts">
-          <span>
-            Predicted net per lot<b>{amount(t.predicted, true, true)}</b>
-          </span>
+          {t.balance != null ? (
+            <span>
+              Balance after exit<b>{amount(t.balance, true)}</b>
+            </span>
+          ) : t.predicted != null ? (
+            <span>
+              Predicted net per lot<b>{amount(t.predicted, true, true)}</b>
+            </span>
+          ) : null}
           <span>
             Stop price<b>{amount(t.stop, true)}</b>
           </span>

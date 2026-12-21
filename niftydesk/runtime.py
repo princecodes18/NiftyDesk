@@ -6,6 +6,7 @@ import gzip
 import json
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
@@ -19,6 +20,9 @@ from .backtest import Models, run_research
 from .dhan import DataError, SessionError, configured
 from .domain import IST, BacktestMode, Day, Settings, minute_of
 from .history import sync
+from .ict import study as ict_study
+from .ict.workspace import Workspace
+from .ict_v1.config import default_settings
 from .market import Market, read_parquet, write_parquet
 from .paper import Paper, initial, paper_view
 
@@ -55,6 +59,7 @@ class Runtime:
         self.settings = Settings(**legacy.settings(self.read("settings", {})))
         self.current = self.read("current", "demo")
         self.report = self._report(self.current)
+        self.ict = Workspace(root)
         self.session = self._saved_paper("paper")
         if self.session and self.session["status"] not in ("finished", "incomplete"):
             if self.session["mode"] == "stream":
@@ -156,13 +161,32 @@ class Runtime:
         with gzip.open(path, "rt", encoding="utf-8") as src:
             return legacy.report(json.load(src))
 
+    def visible_report(self, expected=None):
+        """A study view never replaces the trained report used by the paper engine."""
+        with self.lock:
+            selected = self.ict.study
+            key = selected.id if selected else self.current
+            if expected is not None and key != expected:
+                raise ValueError("Selected run changed. Refresh the dashboard.")
+            if selected:
+                return key, {**selected.summary, "selected_account": selected.account}
+            return key, self.report
+
+    def require_breakout(self):
+        if self.ict.study:
+            raise ValueError("ICT V1 is offline research only. Select a ranked breakout run first.")
+
     def state(self):
         with self.lock:
             self._expire_offline(datetime.now(IST))
             return {
-                "run_id": self.current,
+                "run_id": self.ict.study.id if self.ict.study else self.current,
+                "strategy": self.ict.study.summary["strategy"] if self.ict.study else "ranked",
+                "ict": self.ict.state(),
+                "ict_notice": self.ict.message,
+                "ict_defaults": default_settings().model_dump(),
                 "settings": self.settings.model_dump(),
-                "dhan_configured": configured(),
+                "dhan_configured": False if self.ict.study else configured(),
                 "job": deepcopy(self.job),
                 "paper": deepcopy(paper_view(self.session)) if self.session else None,
             }
@@ -170,22 +194,40 @@ class Runtime:
     def list_runs(self):
         with closing(self.db()) as db:
             items = [
-                {"mode": "strict", **json.loads(row[0])}
+                {"strategy": "ranked", "mode": "strict", **json.loads(row[0])}
                 for row in db.execute("SELECT metadata FROM runs ORDER BY rowid DESC")
             ]
         items.append(
-            {"id": "demo", "source": "demo", "start": demo.START, "end": demo.END, "mode": "strict"}
+            {
+                "id": "demo",
+                "source": "demo",
+                "start": demo.START,
+                "end": demo.END,
+                "mode": "strict",
+                "strategy": "ranked",
+            }
         )
-        return items
+        with self.lock:
+            return self.ict.list_runs() + items
 
-    def select(self, run_id):
+    def select(self, run_id, account=None):
+        if run_id.startswith(ict_study.PREFIX):
+            with self.lock:
+                if self.active_feed is not None:
+                    raise ValueError("Disconnect the active paper stream before selecting ICT.")
+                self.ict.choose(run_id, account)
+            return
+        if account is not None:
+            raise ValueError("Account selection is only supported for ICT studies.")
         report = self._report(run_id)
         with self.lock:
             self.write("current", run_id)
+            self.ict.leave()
             self.current, self.report = run_id, report
 
     def configure(self, cfg: Settings):
         with self.lock:
+            self.require_breakout()
             if self.session and self.session["status"] not in ("finished", "incomplete"):
                 if has_position(self.session):
                     raise ValueError("Flatten open positions before changing risk settings.")
@@ -220,7 +262,12 @@ class Runtime:
                 try:
                     message = work()
                 except Cancelled:
-                    stage, message = "cancelled", "Cancelled. Completed sync sessions are retained."
+                    stage = "cancelled"
+                    message = (
+                        "Cancelled. Previous study retained."
+                        if kind == "ict"
+                        else "Cancelled. Completed sync sessions are retained."
+                    )
                 except (DataError, ValueError, KeyError) as exc:
                     stage, message = "error", str(exc)[:320]
                 except Exception as exc:  # noqa: BLE001 - sanitized job worker boundary
@@ -253,9 +300,74 @@ class Runtime:
         return self._begin("import", load, lambda: path.unlink(missing_ok=True))
 
     def sync_job(self, params):
-        return self._begin("sync", lambda: sync(self.market, progress=self._progress, **params))
+        with self.lock:
+            self.require_breakout()
+            return self._begin("sync", lambda: sync(self.market, progress=self._progress, **params))
 
-    def research(self, source, start, end, cfg, *, mode: BacktestMode = "strict"):
+    def _ict_research(self, source, start, end, cfg, strategy, verified, mode):
+        ict_study.validate_request(strategy, source, start, end, cfg, verified, mode)
+        key = ict_study.PREFIX + uuid.uuid4().hex
+
+        def run():
+            self._progress(0, "Preparing a private study")
+            with self.lock:
+                self.ict.initialize()
+            # Always stage on the target filesystem. A cancelled, failed or partial
+            # folder cannot be selected and never changes the legacy report pointer.
+            stage = Path(tempfile.mkdtemp(prefix=".preparing-", dir=self.ict.root))
+            try:
+                meta = ict_study.prepare(
+                    stage, key, self.market, source, start, end, cfg, strategy, verified, self._progress
+                )
+                with self.lock:
+                    self._progress(0.995, "Publishing verified ICT study")
+                    self.ict.publish(stage, meta)
+                    self.job["result_id"] = key
+                    summary = self.ict.study.summary
+                suffix = (
+                    "1 option account"
+                    if len(summary["accounts"]) == 1
+                    else f"{len(summary['accounts'])} independent accounts"
+                    if summary["option_evaluation"]
+                    else "Index diagnostics only · option performance withheld"
+                )
+                return f"ICT V1 saved · {summary['sessions']} sessions · {suffix}."
+            except (Cancelled, ict_study.StudyError):
+                raise
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                IndexError,
+                OverflowError,
+                sqlite3.Error,
+            ) as exc:
+                raise ValueError(
+                    "Could not verify ICT inputs or save the study. Check session dates, "
+                    "active snapshots, candle values and available disk space."
+                ) from exc
+            finally:
+                if stage.exists():
+                    shutil.rmtree(stage, ignore_errors=True)
+
+        return self._begin("ict", run)
+
+    def research(
+        self,
+        source,
+        start,
+        end,
+        cfg,
+        *,
+        mode: BacktestMode = "strict",
+        strategy="ranked",
+        verified_contracts=False,
+    ):
+        if strategy != "ranked":
+            return self._ict_research(source, start, end, cfg, strategy, verified_contracts, mode)
+        if verified_contracts:
+            raise ValueError("Contract verification belongs to an ICT market study.")
         if start >= end:
             raise ValueError("Select an end date after the start date.")
         if source == "demo" and (start < demo.START or end > demo.END):
@@ -284,6 +396,7 @@ class Runtime:
                     output=target,
                     progress=self._progress,
                 )
+                report["strategy"] = "ranked"
                 if source == "market":
                     # Freeze replay candles to the same version used during model evaluation.
                     replay = target / "sessions"
@@ -307,6 +420,7 @@ class Runtime:
                 with self.lock, closing(self.db()) as db, db:
                     db.execute("INSERT INTO runs VALUES(?,?)", (run_id, json.dumps(meta)))
                     db.execute("INSERT OR REPLACE INTO kv VALUES('current',?)", (json.dumps(run_id),))
+                    self.ict.leave()
                     self.current, self.report = run_id, report
                 if meta["suspended"]:
                     return f"{mode.title()} backtest saved · Trading stopped at an unpriced position."
@@ -345,6 +459,7 @@ class Runtime:
 
     def start_replay(self, iso, speed, use_report):
         with self.lock:
+            self.require_breakout()
             self._new_allowed()
             report = self.report
             iso = iso or report["test_end"]
@@ -374,6 +489,7 @@ class Runtime:
 
     def control(self, command, speed=5):
         with self.lock:
+            self.require_breakout()
             s = self.session
             if s is None or s["status"] in ("finished", "incomplete"):
                 raise ValueError("Start a new paper session.")
@@ -433,8 +549,24 @@ class Runtime:
                         )
             self.closed.wait(delay)
 
+    def _ict_clock(self):
+        while not self.closed.is_set():
+            delay = 0.1
+            with self.lock:
+                p = self.ict.player
+                if p and p.status == "playing":
+                    try:
+                        self.ict.tick()
+                        delay = 1 / p.speed
+                    except ict_study.StudyError:
+                        # The adapter retained the last committed checkpoint and a safe notice.
+                        pass
+            self.closed.wait(delay)
+
     def start(self):
         self.closed.clear()
+        self.ict_timer = threading.Thread(target=self._ict_clock, name="ict-clock", daemon=True)
+        self.ict_timer.start()
         self.timer = threading.Thread(target=self._clock, name="paper-clock", daemon=True)
         self.timer.start()
 
@@ -446,9 +578,13 @@ class Runtime:
             self.persist_session()
         if hasattr(self, "timer"):
             self.timer.join(timeout=2)
+            self.ict_timer.join(timeout=2)
+        if self.task and self.task.is_alive():
+            self.task.join(timeout=5)
 
     def start_stream(self):
         with self.lock:
+            self.require_breakout()
             if not configured():
                 raise ValueError("Configure the local Dhan environment variables first.")
             if self.active_feed is not None or (self.job and self.job["status"] == "running"):

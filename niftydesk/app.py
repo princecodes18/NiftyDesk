@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import csv
 import gzip
-import io
 import json
 import os
 import uuid
@@ -18,11 +16,14 @@ from fastapi import FastAPI, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field
+from pydantic import Field, StrictBool, model_validator
 
 from .dhan import DataError, Dhan
 from .domain import BUCKETS, BacktestMode, Settings, Strict
+from .downloads import csv_download
 from .history import check_candles
+from .ict.api import router as ict_router
+from .ict.study import StrategyChoice
 from .market import CSV_COLUMNS
 from .nse import PACK_LIMIT, import_pack
 from .nse import check as check_contracts
@@ -35,10 +36,27 @@ class ResearchRequest(Strict):
     end: date
     settings: Settings
     mode: BacktestMode = "strict"
+    strategy: StrategyChoice = "ranked"
+    verified_contracts: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_strategy(self):
+        if self.strategy == "ranked" and self.verified_contracts:
+            raise ValueError("The ranked breakout does not use an ICT verification flag.")
+        if self.strategy != "ranked" and self.mode != "strict":
+            raise ValueError("ICT V1 cannot exclude an unpriced position.")
+        if self.verified_contracts and (self.source != "market" or self.strategy == "diagnose"):
+            raise ValueError("Verify exact contracts only for a local ICT option study.")
+        return self
 
 
 class Select(Strict):
     id: str
+    account: str | None = None
+
+
+class Stream(Strict):
+    strategy: Literal["ranked"] = "ranked"
 
 
 class Replay(Strict):
@@ -65,17 +83,6 @@ class SyncRequest(Strict):
 
 class CheckDate(Strict):
     date_iso: date
-
-
-def csv_download(rows, name):
-    out = io.StringIO()
-    w = csv.writer(out)
-    w.writerows(rows)
-    return Response(
-        out.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )
 
 
 def create_app(root: Path | None = None):
@@ -123,17 +130,16 @@ def create_app(root: Path | None = None):
         err = exc.errors()[0]
         return JSONResponse({"detail": f"{err['loc'][-1]} — {err['msg']}"}, 422)
 
+    app.include_router(ict_router)
+
     @app.get("/api/state")
     def state():
         return app.state.runtime.state()
 
     @app.get("/api/report")
-    def report(request: Request):
-        rt = app.state.runtime
-        # Never send an older mixed run straight from disk. The in-memory
-        # report is its options-only view, including the original option fills.
-        with rt.lock:
-            key, data = rt.current, rt.report
+    def report(request: Request, run_id: str | None = None):
+        # Market reports return only the appropriate view, never a mixed archive from disk.
+        key, data = app.state.runtime.visible_report(run_id)
         payload = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
         headers = {"X-Run": key, "Vary": "Accept-Encoding"}
         if "gzip" in request.headers.get("accept-encoding", ""):
@@ -148,7 +154,7 @@ def create_app(root: Path | None = None):
     @app.post("/api/select")
     def select(params: Select):
         rt = app.state.runtime
-        rt.select(params.id)
+        rt.select(params.id, params.account)
         return rt.state()
 
     @app.get("/api/market")
@@ -169,7 +175,9 @@ def create_app(root: Path | None = None):
         book: Literal["Options", "all"] = "all",
     ):
         rt = app.state.runtime
-        report = rt.report
+        with rt.lock:
+            rt.require_breakout()
+            report = rt.report
         if scope == "paper":
             trades = [
                 {**t, "backtest_mode": item["backtest_mode"]}
@@ -226,6 +234,7 @@ def create_app(root: Path | None = None):
         """One row per unpriced position in each simulation. No fabricated exit or P&L."""
         rt = app.state.runtime
         with rt.lock:
+            rt.require_breakout()
             if run_id is not None and run_id != rt.current:
                 raise ValueError("The selected report changed. Refresh before exporting.")
             report = rt.report
@@ -291,10 +300,13 @@ def create_app(root: Path | None = None):
             params.end.isoformat(),
             params.settings,
             mode=params.mode,
+            strategy=params.strategy,
+            verified_contracts=params.verified_contracts,
         )
 
     @app.post("/api/check")
     def check():
+        app.state.runtime.require_breakout()
         with Dhan() as client:
             client.profile()
         return {"message": "Token accepted. Use Test Dhan candles to check price data for one date."}
@@ -302,6 +314,7 @@ def create_app(root: Path | None = None):
     @app.post("/api/check/candles")
     def probe_dhan(params: CheckDate):
         rt = app.state.runtime
+        rt.require_breakout()
         if rt.job and rt.job["status"] == "running":
             raise ValueError("Wait for the current job to finish before testing Dhan.")
         return check_candles(params.date_iso.isoformat(), rt.root / "reference")
@@ -312,8 +325,9 @@ def create_app(root: Path | None = None):
 
     @app.post("/api/reference/check")
     def check_nse(params: CheckDate):
-        # Independent of Dhan credentials. The lookup does not call a broker.
-        return check_contracts(params.date_iso.isoformat(), app.state.runtime.root / "reference")
+        rt = app.state.runtime
+        rt.require_breakout()
+        return check_contracts(params.date_iso.isoformat(), rt.root / "reference")
 
     @app.post("/api/reference/import")
     def load_nse(file: UploadFile):
@@ -322,6 +336,7 @@ def create_app(root: Path | None = None):
                 raise ValueError("Choose a NiftyDesk reference pack or NSE F&O bhavcopy ZIP.")
             rt = app.state.runtime
             with rt.lock:
+                rt.require_breakout()
                 if rt.job and rt.job["status"] == "running":
                     raise ValueError("Wait for the current data or research job to finish.")
                 return import_pack(
@@ -353,7 +368,10 @@ def create_app(root: Path | None = None):
 
     @app.post("/api/cancel")
     def cancel():
-        app.state.runtime.cancel.set()
+        rt = app.state.runtime
+        with rt.lock:
+            if rt.job and rt.job["status"] == "running" and "result_id" not in rt.job:
+                rt.cancel.set()
         return {"ok": True}
 
     @app.post("/api/replay")
@@ -371,7 +389,8 @@ def create_app(root: Path | None = None):
         return rt.state()
 
     @app.post("/api/stream")
-    def stream():
+    def stream(params: Stream | None = None, strategy: Literal["ranked"] | None = None):
+        # Reject unsupported strategy choices before accessing even the credential flag.
         rt = app.state.runtime
         rt.start_stream()
         return rt.state()

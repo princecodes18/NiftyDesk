@@ -1,3 +1,4 @@
+import type { IctState, Strategy } from './ict'
 export type Book = 'Options'
 export type Bucket = 'ATM' | 'ITM' | 'OTM'
 export type BacktestMode = 'strict' | 'exploratory'
@@ -44,6 +45,7 @@ export type Trade = {
   fees: number
   slippage: number
   net: number
+  balance?: number
   predicted: number | null
   signal: string
   reason: string
@@ -122,6 +124,8 @@ export type Fold = {
   sessions: number
 }
 export type Report = {
+  kind?: 'ranked'
+  strategy: 'ranked'
   mode: BacktestMode
   minimum_samples?: number
   accounts: Record<Book, Account>
@@ -208,6 +212,10 @@ export type Job = {
   id: string
 }
 export type State = {
+  ict: IctState | null
+  ict_notice: string
+  ict_defaults: Settings
+  strategy: Strategy
   run_id: string
   settings: Settings
   dhan_configured: boolean
@@ -215,6 +223,10 @@ export type State = {
   paper: Paper | null
 }
 export type Run = {
+  strategy: Strategy
+  selected_account?: string
+  custom_settings?: boolean
+  option_evaluation?: boolean
   source: Source
   id: string
   start: string
